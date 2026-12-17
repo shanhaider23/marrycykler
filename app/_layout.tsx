@@ -1,21 +1,31 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { ThemeProvider, useTheme } from '../components/ThemeProvider';
 
-export default function RootLayout() {
+function AppFrame() {
+    const { colors, mode } = useTheme();
     return (
         <>
-            <StatusBar style="light" />
+            <StatusBar style={mode === 'light' ? 'dark' : 'light'} />
             <Stack
                 screenOptions={{
-                    headerStyle: { backgroundColor: '#0C0F0A' },
-                    headerTintColor: '#F0EDE6',
+                    headerStyle: { backgroundColor: colors.bg },
+                    headerTintColor: colors.white,
                     headerShadowVisible: false,
-                    contentStyle: { backgroundColor: '#0C0F0A' },
+                    contentStyle: { backgroundColor: colors.bg },
                 }}
             >
                 <Stack.Screen name="(tab)" options={{ headerShown: false }} />
-                <Stack.Screen name="booking-confirm" options={{ title: 'Booking sent' }} />
+                <Stack.Screen name="booking-confirm" options={{ title: 'Your booking' }} />
             </Stack>
         </>
+    );
+}
+
+export default function RootLayout() {
+    return (
+        <ThemeProvider>
+            <AppFrame />
+        </ThemeProvider>
     );
 }

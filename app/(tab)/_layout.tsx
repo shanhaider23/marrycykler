@@ -1,88 +1,52 @@
 import { Tabs } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTheme } from '../../components/ThemeProvider';
 
-// ── Design tokens (mirrors HomeScreen / BookScreen) ───────
-const C = {
-    bg: '#0C0F0A',
-    surface: '#111408',
-    border: '#1E2218',
-    accent: '#8DBF5B',
-    white: '#F0EDE6',
-    faint: '#5A5A52',
-};
+const TABS: { name: string; title: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+    { name: 'index', title: 'Home', icon: 'home-outline' },
+    { name: 'bikes', title: 'Bikes', icon: 'bicycle-outline' },
+    { name: 'book', title: 'Book', icon: 'calendar-outline' },
+    { name: 'faq', title: 'FAQ', icon: 'help-circle-outline' },
+    { name: 'contact', title: 'Contact', icon: 'call-outline' },
+];
 
 export default function TabLayout() {
     const insets = useSafeAreaInsets();
+    const { colors } = useTheme();
 
     return (
         <Tabs
             screenOptions={{
                 headerShown: false,
-                tabBarActiveTintColor: C.accent,
-                tabBarInactiveTintColor: C.faint,
+                tabBarActiveTintColor: colors.accent,
+                tabBarInactiveTintColor: colors.faint,
                 tabBarStyle: {
-                    backgroundColor: C.surface,
+                    backgroundColor: colors.tabBar,
                     borderTopWidth: 1,
-                    borderTopColor: C.border,
+                    borderTopColor: colors.border,
                     height: 60 + insets.bottom,
                     paddingBottom: insets.bottom + 8,
                     paddingTop: 10,
                 },
                 tabBarLabelStyle: {
                     fontSize: 10,
-                    fontWeight: '500',
-                    letterSpacing: 1,
+                    fontWeight: '600',
+                    letterSpacing: 0.4,
                     textTransform: 'uppercase',
                 },
             }}
         >
-            <Tabs.Screen
-                name="index"
-                options={{
-                    title: 'Home',
-                    tabBarIcon: ({ color, size }) => (
-                        <Ionicons name="home-outline" size={size} color={color} />
-                    ),
-                }}
-            />
-            <Tabs.Screen
-                name="bikes"
-                options={{
-                    title: 'Bikes',
-                    tabBarIcon: ({ color, size }) => (
-                        <Ionicons name="bicycle-outline" size={size} color={color} />
-                    ),
-                }}
-            />
-            <Tabs.Screen
-                name="book"
-                options={{
-                    title: 'Book',
-                    tabBarIcon: ({ color, size }) => (
-                        <Ionicons name="calendar-outline" size={size} color={color} />
-                    ),
-                }}
-            />
-            <Tabs.Screen
-                name="faq"
-                options={{
-                    title: 'FAQ',
-                    tabBarIcon: ({ color, size }) => (
-                        <Ionicons name="help-circle-outline" size={size} color={color} />
-                    ),
-                }}
-            />
-            <Tabs.Screen
-                name="contact"
-                options={{
-                    title: 'Contact',
-                    tabBarIcon: ({ color, size }) => (
-                        <Ionicons name="call-outline" size={size} color={color} />
-                    ),
-                }}
-            />
-
+            {TABS.map((tab) => (
+                <Tabs.Screen
+                    key={tab.name}
+                    name={tab.name}
+                    options={{
+                        title: tab.title,
+                        tabBarIcon: ({ color, size }) => <Ionicons name={tab.icon} size={size} color={color} />,
+                    }}
+                />
+            ))}
         </Tabs>
     );
 }

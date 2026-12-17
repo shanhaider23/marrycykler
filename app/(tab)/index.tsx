@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -9,6 +10,8 @@ import { RADIUS, SPACING } from '../../constants/theme';
 import { useBikes } from '../../hooks/useBikes';
 import { useSettings } from '../../hooks/useSettings';
 import { formatPrice } from '../../utils/shop';
+import { Palette, useTheme } from '../../components/ThemeProvider';
+import ThemeToggle from '../../components/ThemeToggle';
 
 // Used until the settings arrive, and with plugin versions that have no gallery yet.
 const UPLOADS = 'https://www.rentbike.nu/wp-content/uploads/';
@@ -28,6 +31,8 @@ const FALLBACK_FEATURES = [
 ];
 
 export default function HomeScreen() {
+    const { colors: C } = useTheme();
+    const styles = useMemo(() => makeStyles(C), [C]);
     const router = useRouter();
     const { width } = useWindowDimensions();
     const { settings } = useSettings();
@@ -50,9 +55,12 @@ export default function HomeScreen() {
 
                 {/* ── Hero ── */}
                 <View style={styles.hero}>
-                    <View style={styles.eyebrowRow}>
-                        <View style={styles.eyebrowLine} />
-                        <Text style={styles.eyebrow}>{settings?.tagline ?? 'Discover Copenhagen by bike'}</Text>
+                    <View style={styles.topRow}>
+                        <View style={styles.eyebrowRow}>
+                            <View style={styles.eyebrowLine} />
+                            <Text style={styles.eyebrow}>{settings?.tagline ?? 'Discover Copenhagen by bike'}</Text>
+                        </View>
+                        <ThemeToggle />
                     </View>
 
                     <Text style={styles.title}>{settings?.hero_title ?? 'Rent a bike in Copenhagen'}</Text>
@@ -174,20 +182,8 @@ export default function HomeScreen() {
     );
 }
 
-// ── Design tokens (same as the website) ──────────────────
-const C = {
-    bg: '#0C0F0A',
-    surface: '#111408',
-    surface2: '#0E1A08',
-    border: '#1E2218',
-    borderGlow: '#2A3A1A',
-    accent: '#8DBF5B',
-    white: '#F0EDE6',
-    muted: '#9A9A8E',
-    faint: '#6E6E64',
-};
-
-const styles = StyleSheet.create({
+const makeStyles = (C: Palette) =>
+    StyleSheet.create({
     content: {
         paddingBottom: SPACING.xl,
         gap: SPACING.xl,
@@ -198,6 +194,12 @@ const styles = StyleSheet.create({
         paddingHorizontal: SPACING.lg,
         paddingTop: 32,
         gap: 18,
+    },
+    topRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
     },
     eyebrowRow: {
         flexDirection: 'row',
@@ -252,10 +254,10 @@ const styles = StyleSheet.create({
         borderColor: 'transparent',
     },
     actionPrimary: {
-        backgroundColor: C.accent,
+        backgroundColor: C.accentFill,
     },
     actionPrimaryText: {
-        color: C.bg,
+        color: C.onAccent,
         fontSize: 15,
         fontWeight: '700',
     },
@@ -312,7 +314,7 @@ const styles = StyleSheet.create({
     },
     float: {
         position: 'absolute',
-        backgroundColor: 'rgba(17, 20, 8, 0.92)',
+        backgroundColor: C.float,
         borderWidth: 1,
         borderColor: C.borderGlow,
         borderRadius: 16,

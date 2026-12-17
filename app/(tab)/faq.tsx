@@ -1,21 +1,9 @@
 import PageBackground from '../../components/pageBackground';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFaq } from '../../hooks/useFaq';
 import { RADIUS, SPACING } from '../../constants/theme';
-
-// ── Design tokens (mirrors HomeScreen / BookScreen / ContactScreen) ───
-const C = {
-    bg:         '#0C0F0A',
-    surface:    '#111408',
-    border:     '#1E2218',
-    borderGlow: '#2A3A1A',
-    accent:     '#8DBF5B',
-    accentDim:  '#8DBF5B0D',
-    white:      '#F0EDE6',
-    muted:      '#8A8A80',
-    faint:      '#5A5A52',
-};
+import { Palette, useTheme } from '../../components/ThemeProvider';
 
 const FAQ_ITEMS = [
     {
@@ -37,6 +25,8 @@ const FAQ_ITEMS = [
 ];
 
 export default function FaqScreen() {
+    const { colors: C } = useTheme();
+    const styles = useMemo(() => makeStyles(C), [C]);
     const [openItem, setOpenItem] = useState<number>(0);
     const { faq } = useFaq();
     const items = faq.length > 0 ? faq : FAQ_ITEMS;
@@ -109,7 +99,8 @@ export default function FaqScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: Palette) =>
+    StyleSheet.create({
     page: {
         flex: 1,
     },
@@ -176,10 +167,10 @@ const styles = StyleSheet.create({
     },
     faqRowBorder: {
         borderBottomWidth: 1,
-        borderBottomColor: '#1A1E14',
+        borderBottomColor: C.border,
     },
     faqRowOpen: {
-        backgroundColor: C.accentDim,
+        backgroundColor: C.accentSoft,
     },
     faqHeader: {
         flexDirection: 'row',
@@ -232,7 +223,7 @@ const styles = StyleSheet.create({
 
     // ── Notice card (identical to ContactScreen / HomeScreen)
     noticeCard: {
-        backgroundColor: '#0E1A08',
+        backgroundColor: C.surface2,
         borderWidth: 1,
         borderColor: C.borderGlow,
         borderRadius: RADIUS.lg,
@@ -264,7 +255,7 @@ const styles = StyleSheet.create({
         fontWeight: '800',
     },
     noticeText: {
-        color: '#5A6A52',
+        color: C.muted,
         fontSize: 12,
         fontWeight: '300',
         lineHeight: 20,

@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useRouter } from 'expo-router';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -7,19 +8,8 @@ import { RADIUS, SPACING } from '../../constants/theme';
 import { useSettings } from '../../hooks/useSettings';
 import { OpeningHour } from '../../types';
 import { capitalize, getOpenStatus } from '../../utils/shop';
-
-// ── Design tokens (same as the website) ──────────────────
-const C = {
-    bg: '#0C0F0A',
-    surface: '#111408',
-    surface2: '#0E1A08',
-    border: '#1E2218',
-    borderGlow: '#2A3A1A',
-    accent: '#8DBF5B',
-    white: '#F0EDE6',
-    muted: '#9A9A8E',
-    faint: '#6E6E64',
-};
+import { Palette, useTheme } from '../../components/ThemeProvider';
+import ThemeToggle from '../../components/ThemeToggle';
 
 const FALLBACK_HOURS: Record<string, OpeningHour> = {
     monday: { closed: false, open: '09:00', close: '17:00' },
@@ -32,6 +22,8 @@ const FALLBACK_HOURS: Record<string, OpeningHour> = {
 };
 
 export default function ContactScreen() {
+    const { colors: C } = useTheme();
+    const styles = useMemo(() => makeStyles(C), [C]);
     const router = useRouter();
     const { settings } = useSettings();
 
@@ -56,9 +48,12 @@ export default function ContactScreen() {
 
                 {/* ── Hero ── */}
                 <View style={styles.hero}>
-                    <View style={styles.eyebrowRow}>
-                        <View style={styles.eyebrowLine} />
-                        <Text style={styles.eyebrow}>Find us</Text>
+                    <View style={styles.topRow}>
+                        <View style={styles.eyebrowRow}>
+                            <View style={styles.eyebrowLine} />
+                            <Text style={styles.eyebrow}>Find us</Text>
+                        </View>
+                        <ThemeToggle />
                     </View>
                     <Text style={styles.title}>Ready to ride?</Text>
                     <OpenBadge hours={hours} />
@@ -137,7 +132,8 @@ export default function ContactScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: Palette) =>
+    StyleSheet.create({
     content: {
         paddingBottom: SPACING.xl,
         gap: SPACING.md,
@@ -147,6 +143,12 @@ const styles = StyleSheet.create({
         paddingTop: 32,
         paddingBottom: SPACING.sm,
         gap: 14,
+    },
+    topRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
     },
     eyebrowRow: {
         flexDirection: 'row',
@@ -237,7 +239,7 @@ const styles = StyleSheet.create({
         width: 38,
         height: 38,
         borderRadius: 19,
-        backgroundColor: 'rgba(141, 191, 91, 0.1)',
+        backgroundColor: C.accentSoft,
         alignItems: 'center',
         justifyContent: 'center',
     },
@@ -269,7 +271,7 @@ const styles = StyleSheet.create({
         fontWeight: '600',
     },
     primaryBtn: {
-        backgroundColor: C.accent,
+        backgroundColor: C.accentFill,
         borderRadius: 100,
         minHeight: 54,
         alignItems: 'center',
@@ -278,7 +280,7 @@ const styles = StyleSheet.create({
         marginTop: SPACING.sm,
     },
     primaryBtnText: {
-        color: C.bg,
+        color: C.onAccent,
         fontSize: 15,
         fontWeight: '700',
     },

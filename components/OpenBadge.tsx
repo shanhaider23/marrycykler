@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { OpeningHour } from '../types';
 import { getOpenStatus } from '../utils/shop';
+import { Palette, useTheme } from './ThemeProvider';
 
 /** "Open now until 17:00" / "Closed now, opens tomorrow at 09:00", refreshed every minute. */
 export default function OpenBadge({ hours }: { hours?: Record<string, OpeningHour> }) {
+    const { colors: C } = useTheme();
+    const styles = useMemo(() => makeStyles(C), [C]);
     const [, setTick] = useState(0);
 
     useEffect(() => {
@@ -23,7 +26,8 @@ export default function OpenBadge({ hours }: { hours?: Record<string, OpeningHou
     );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: Palette) =>
+    StyleSheet.create({
     row: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -33,13 +37,13 @@ const styles = StyleSheet.create({
         width: 7,
         height: 7,
         borderRadius: 4,
-        backgroundColor: '#8DBF5B',
+        backgroundColor: C.accent,
     },
     dotClosed: {
-        backgroundColor: '#F08A7A',
+        backgroundColor: C.red,
     },
     text: {
-        color: '#9A9A8E',
+        color: C.muted,
         fontSize: 13,
         fontWeight: '400',
     },

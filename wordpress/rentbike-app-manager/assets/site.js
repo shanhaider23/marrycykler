@@ -8,6 +8,83 @@
         return document.getElementById(id);
     }
 
+    /* ---------- Light / dark theme ---------- */
+
+    (function () {
+        var button = document.getElementById('rb-theme-toggle');
+        var meta = document.querySelector('meta[name="theme-color"]');
+        function apply(theme) {
+            document.documentElement.setAttribute('data-rb-theme', theme);
+            if (meta) meta.setAttribute('content', theme === 'light' ? '#FFFBF0' : '#0C0F0A');
+        }
+        apply(document.documentElement.getAttribute('data-rb-theme') || 'dark');
+        if (!button) return;
+        button.addEventListener('click', function () {
+            var next = document.documentElement.getAttribute('data-rb-theme') === 'light' ? 'dark' : 'light';
+            apply(next);
+            try { localStorage.setItem('rb-theme', next); } catch (e) {}
+        });
+    })();
+
+    /* ---------- Bikes & prices: sort and search ---------- */
+
+    (function () {
+        var grid = document.getElementById('rb-catalogue');
+        if (!grid) return;
+        var cards = Array.prototype.slice.call(grid.querySelectorAll('.rb-cat-card'));
+        var search = document.getElementById('rb-cat-search');
+        var count = document.getElementById('rb-cat-count');
+        var empty = document.getElementById('rb-cat-empty');
+        var sortButtons = document.querySelectorAll('[data-rb-sort]');
+        var mode = 'low';
+        var countSuffix = count ? count.textContent.replace(/^[^·]*/, '') : '';
+
+        function price(card) {
+            var p = parseFloat(card.getAttribute('data-price'));
+            return isNaN(p) ? null : p;
+        }
+
+        function apply() {
+            var query = search ? search.value.trim().toLowerCase() : '';
+            var sorted = cards.slice().sort(function (a, b) {
+                if (mode === 'name') return a.getAttribute('data-name').localeCompare(b.getAttribute('data-name'));
+                var pa = price(a), pb = price(b);
+                if (pa === null) return 1;
+                if (pb === null) return -1;
+                return mode === 'low' ? pa - pb : pb - pa;
+            });
+            var shown = 0;
+            sorted.forEach(function (card) {
+                var match = !query || card.getAttribute('data-search').indexOf(query) !== -1;
+                card.hidden = !match;
+                if (match) shown++;
+                grid.appendChild(card);
+            });
+            if (count) count.textContent = shown + (shown === 1 ? ' bike ' : ' bikes ') + countSuffix.trim();
+            if (empty) empty.hidden = shown !== 0;
+        }
+
+        for (var i = 0; i < sortButtons.length; i++) {
+            sortButtons[i].addEventListener('click', function () {
+                mode = this.getAttribute('data-rb-sort');
+                for (var k = 0; k < sortButtons.length; k++) {
+                    sortButtons[k].classList.toggle('is-active', sortButtons[k] === this);
+                    sortButtons[k].setAttribute('aria-pressed', sortButtons[k] === this ? 'true' : 'false');
+                }
+                apply();
+            });
+        }
+        if (search) search.addEventListener('input', apply);
+        var clear = document.getElementById('rb-cat-clear');
+        if (clear) {
+            clear.addEventListener('click', function () {
+                search.value = '';
+                apply();
+                search.focus();
+            });
+        }
+    })();
+
     /* ---------- Open / closed badge (shop time, not visitor time) ---------- */
 
     function shopNow() {
@@ -172,6 +249,21 @@
     var end = form.elements.end_date;
     var available = {}; // bike name -> bikes left for the chosen dates (null = no limit)
     var lastPayload = null;
+    var instant = !!cfg.instant;
+    var payOnline = !!cfg.payments;
+    var redirecting = false;
+
+    function paymentChoice() {
+        var field = form.elements.payment_choice;
+        return field ? (field.value || 'online') : 'online';
+    }
+
+    function submitLabel() {
+        if (!instant) return 'Send booking request';
+        if (!payOnline || paymentChoice() === 'shop') return 'Book now';
+        var total = $('rb-sum-total') ? $('rb-sum-total').textContent : '';
+        return 'Continue to payment' + (total && total !== '—' ? ' · ' + total : '');
+    }
 
     function bikeName() {
         var field = form.elements.bike_type;
@@ -213,6 +305,7 @@
         $('rb-sum-qty').textContent = n;
         $('rb-sum-days').textContent = d ? d + (d === 1 ? ' day' : ' days') : '—';
         $('rb-sum-total').textContent = d && !isNaN(price) ? money(price * n * d) : '—';
+        if (!submit.disabled) submit.textContent = submitLabel();
     }
 
     function showAvailability() {
@@ -290,6 +383,7 @@
             end_date: end.value,
             notes: form.elements.notes.value.trim(),
             website: form.elements.website.value,
+            payment_choice: paymentChoice(),
             source: 'website'
         };
 
@@ -300,7 +394,7 @@
         }
 
         submit.disabled = true;
-        submit.textContent = 'Sending…';
+        submit.textContent = instant && payOnline && paymentChoice() !== 'shop' ? 'Opening secure payment…' : 'Sending…';
 
         fetch(cfg.api + '/bookings', {
             method: 'POST',
@@ -317,7 +411,22 @@
             })
             .then(function (body) {
                 lastPayload = payload;
-                $('rb-done-ref').textContent = '#' + body.booking_id;
+                // Instant booking with payment: go to Stripe. The booking is confirmed once paid.
+                if (body.checkout_url && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(body.checkout_url)) {
+                    redirecting = true;
+                    window.location.href = body.checkout_url;
+                    return;
+                }
+                if (body.status === 'confirmed') {
+                    var amount = parseFloat(body.total);
+                    $('rb-done-eyebrow').textContent = 'Booking confirmed';
+                    $('rb-done-title').textContent = 'You are booked!';
+                    $('rb-done-text').textContent = 'Booking #' + body.booking_id + ' is confirmed. '
+                        + (!isNaN(amount) && amount > 0 ? 'Pay ' + money(amount) + ' in the shop when you pick up the bikes. ' : '')
+                        + 'A confirmation is on its way to your email.';
+                } else {
+                    $('rb-done-text').textContent = 'Your booking request #' + body.booking_id + ' has been received. We will contact you shortly to confirm. A copy is on its way to your email.';
+                }
                 $('rb-done-wa').href = 'https://wa.me/' + cfg.whatsapp + '?text=' + encodeURIComponent(whatsappText(payload, body.booking_id));
                 form.hidden = true;
                 summary.hidden = true;
@@ -331,12 +440,14 @@
                 loadAvailability();
             })
             .then(function () {
+                if (redirecting) return;
                 submit.disabled = false;
-                submit.textContent = 'Send booking request';
+                submit.textContent = submitLabel();
             });
     });
 
     $('rb-again').addEventListener('click', function () {
+        $('rb-done-eyebrow').textContent = 'Request sent';
         done.hidden = true;
         form.hidden = false;
         summary.hidden = false;
@@ -369,6 +480,14 @@
     for (var j = 0; j < picks.length; j++) {
         picks[j].addEventListener('click', function () {
             var name = this.getAttribute('data-rb-pick');
+            // From the prices list: also set the return day for the chosen number of days.
+            var pickDays = parseInt(this.getAttribute('data-rb-pick-days'), 10);
+            if (pickDays > 0 && start.value) {
+                var d = new Date(start.value + 'T12:00:00');
+                d.setDate(d.getDate() + pickDays - 1);
+                end.value = d.toISOString().slice(0, 10);
+                end.dispatchEvent(new Event('change'));
+            }
             var radios = form.querySelectorAll('input[name="bike_type"]');
             for (var k = 0; k < radios.length; k++) {
                 if (radios[k].value === name) radios[k].checked = true;

@@ -11,26 +11,14 @@ import {
     View,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
+import * as WebBrowser from 'expo-web-browser';
 import PageBackground from '../../components/pageBackground';
 import { RADIUS, SPACING } from '../../constants/theme';
 import { useBikes } from '../../hooks/useBikes';
 import { useSettings } from '../../hooks/useSettings';
 import { api } from '../../services/api';
 import { formatPrice, toIsoDate } from '../../utils/shop';
-
-// ── Design tokens (same as the website) ──────────────────
-const C = {
-    bg: '#0C0F0A',
-    surface: '#111408',
-    surface2: '#0E1A08',
-    border: '#1E2218',
-    borderGlow: '#2A3A1A',
-    accent: '#8DBF5B',
-    white: '#F0EDE6',
-    muted: '#9A9A8E',
-    faint: '#6E6E64',
-    red: '#F08A7A',
-};
+import { Palette, useTheme } from '../../components/ThemeProvider';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -50,8 +38,10 @@ function fmt(date: Date) {
 }
 
 export default function BookScreen() {
+    const { colors: C } = useTheme();
+    const styles = useMemo(() => makeStyles(C), [C]);
     const router = useRouter();
-    const params = useLocalSearchParams<{ bike?: string }>();
+    const params = useLocalSearchParams<{ bike?: string; days?: string }>();
     const { settings } = useSettings();
     const { bikes, loading: bikesLoading } = useBikes();
     const currency = settings?.currency ?? '€';
@@ -68,6 +58,24 @@ export default function BookScreen() {
     const [available, setAvailable] = useState<Record<string, number | null>>({});
     const [error, setError] = useState('');
     const [sending, setSending] = useState(false);
+    const [payChoice, setPayChoice] = useState<'online' | 'shop'>('online');
+
+    // How booking works on the shop's website (plugin 3.0+): book now, and pay now when online payment is on.
+    const instant = !!settings?.instant_booking;
+    const payOnline = instant && !!settings?.payments_online;
+    const canChooseShop = payOnline && !!settings?.allow_shop_payment;
+    const paysNow = payOnline && !(canChooseShop && payChoice === 'shop');
+
+    // From the Prices tab: rental length in days.
+    useEffect(() => {
+        const days = parseInt(params.days ?? '', 10);
+        if (days > 0) {
+            const end = new Date(startDate);
+            end.setDate(end.getDate() + days - 1);
+            setEndDate(end);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [params.days]);
 
     // Preselect the bike chosen on the Bikes tab, otherwise the first one.
     useEffect(() => {
@@ -125,6 +133,7 @@ export default function BookScreen() {
             end_date: endIso,
             notes: notes.trim(),
             source: 'app' as const,
+            payment_choice: canChooseShop && payChoice === 'shop' ? ('shop' as const) : ('online' as const),
         };
 
         if (!payload.bike_type) return setError('Please choose a bike.');
@@ -141,10 +150,18 @@ export default function BookScreen() {
         try {
             setSending(true);
             const result = await api.createBooking(payload);
+            // Pay now: open Stripe's secure page. The confirmation screen then waits for the payment.
+            if (result.checkout_url && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(result.checkout_url)) {
+                WebBrowser.openBrowserAsync(result.checkout_url).catch(() => {});
+            }
             router.push({
                 pathname: '/booking-confirm',
                 params: {
                     id: String(result.booking_id),
+                    access: result.access ?? '',
+                    status: result.status ?? 'new',
+                    total: result.total ?? '',
+                    payUrl: result.pay_url ?? '',
                     bike: bikeType,
                     quantity: String(quantity),
                     start: startIso,
@@ -173,7 +190,13 @@ export default function BookScreen() {
                         <Text style={styles.eyebrow}>Online booking</Text>
                     </View>
                     <Text style={styles.title}>Reserve your ride</Text>
-                    <Text style={styles.subtitle}>Send a request in under a minute. We confirm by email or phone.</Text>
+                    <Text style={styles.subtitle}>
+                        {payOnline
+                            ? 'Book in under a minute. Pay securely and your bikes are reserved straight away.'
+                            : instant
+                              ? 'Book in under a minute. Your booking is confirmed straight away.'
+                              : 'Send a request in under a minute. We confirm by email or phone.'}
+                    </Text>
                 </View>
 
                 {/* ── 1. Bike ── */}
@@ -303,6 +326,30 @@ export default function BookScreen() {
                     </Text>
                 </View>
 
+                {/* ── 4. Payment (only when the shop lets customers choose) ── */}
+                {canChooseShop && (
+                    <View style={styles.panel}>
+                        <Text style={styles.panelTitle}>4. Payment</Text>
+                        <View style={styles.options}>
+                            {([
+                                ['online', 'Pay now online', 'Card, MobilePay, Apple Pay or Google Pay'],
+                                ['shop', 'Pay in the shop', 'Cash, card or MobilePay at pick-up'],
+                            ] as const).map(([value, label, hint]) => (
+                                <Pressable
+                                    key={value}
+                                    style={[styles.option, payChoice === value && styles.optionActive]}
+                                    onPress={() => setPayChoice(value)}
+                                    accessibilityRole="radio"
+                                    accessibilityState={{ selected: payChoice === value }}
+                                >
+                                    <Text style={styles.optionName}>{label}</Text>
+                                    <Text style={styles.optionLeft}>{hint}</Text>
+                                </Pressable>
+                            ))}
+                        </View>
+                    </View>
+                )}
+
                 {!!error && (
                     <View style={styles.error} accessibilityRole="alert">
                         <Text style={styles.errorText}>{error}</Text>
@@ -311,17 +358,25 @@ export default function BookScreen() {
 
                 <View style={styles.submitWrap}>
                     <Pressable style={[styles.submit, sending && styles.submitDisabled]} onPress={submit} disabled={sending}>
-                        {sending ? <ActivityIndicator color={C.bg} /> : <Text style={styles.submitText}>Send booking request</Text>}
+                        {sending ? (
+                            <ActivityIndicator color={C.onAccent} />
+                        ) : (
+                            <Text style={styles.submitText}>
+                                {paysNow ? `Continue to payment${total ? ` · ${total}` : ''}` : instant ? 'Book now' : 'Send booking request'}
+                            </Text>
+                        )}
                     </Pressable>
                     <Text style={styles.small}>
-                        By sending you accept our{' '}
+                        By booking you accept our{' '}
                         <Text style={styles.link} onPress={() => Linking.openURL('https://www.rentbike.nu/privacy-policy/')}>
                             privacy policy
                         </Text>
                         .{' '}
-                        {settings?.payments_online
-                            ? 'After we confirm, you get a link to pay online with card or MobilePay.'
-                            : 'You pay in the shop at pick-up.'}
+                        {paysNow
+                            ? 'Secure payment by Stripe. Your booking is confirmed as soon as the payment goes through.'
+                            : instant || !settings?.payments_online
+                              ? 'You pay in the shop at pick-up.'
+                              : 'After we confirm, you get a link to pay online with card or MobilePay.'}
                     </Text>
                 </View>
 
@@ -330,7 +385,8 @@ export default function BookScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: Palette) =>
+    StyleSheet.create({
     content: {
         paddingBottom: SPACING.xl,
         gap: SPACING.md,
@@ -409,7 +465,7 @@ const styles = StyleSheet.create({
     },
     optionActive: {
         borderColor: C.accent,
-        backgroundColor: 'rgba(141, 191, 91, 0.08)',
+        backgroundColor: C.accentSoft,
     },
     optionName: {
         color: C.white,
@@ -558,8 +614,8 @@ const styles = StyleSheet.create({
         padding: 14,
         borderRadius: 14,
         borderWidth: 1,
-        borderColor: 'rgba(240, 138, 122, 0.4)',
-        backgroundColor: 'rgba(240, 138, 122, 0.08)',
+        borderColor: C.red,
+        backgroundColor: C.redSoft,
     },
     errorText: {
         color: C.red,
@@ -573,7 +629,7 @@ const styles = StyleSheet.create({
         gap: 12,
     },
     submit: {
-        backgroundColor: C.accent,
+        backgroundColor: C.accentFill,
         borderRadius: 100,
         minHeight: 54,
         alignItems: 'center',
@@ -583,7 +639,7 @@ const styles = StyleSheet.create({
         opacity: 0.6,
     },
     submitText: {
-        color: C.bg,
+        color: C.onAccent,
         fontSize: 15,
         fontWeight: '700',
     },

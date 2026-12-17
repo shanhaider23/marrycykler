@@ -26,8 +26,12 @@ export type AppSettings = {
   gallery?: string[];
   play_url?: string;
   reviews_url?: string;
-  /** True when the shop takes online payment (link sent after confirmation). */
+  /** True when the shop takes online payment with Stripe. */
   payments_online?: boolean;
+  /** Plugin 3.0+: bookings are confirmed right away (and paid right away when payments_online). */
+  instant_booking?: boolean;
+  /** Plugin 3.0+: customers may choose to pay in the shop instead of online. */
+  allow_shop_payment?: boolean;
 };
 
 export type Bike = {
@@ -52,12 +56,33 @@ export type Availability = {
   available: number | null;
 };
 
+export type BookingStatus = 'new' | 'pending' | 'confirmed' | 'completed' | 'cancelled';
+
 export type BookingResult = {
   success: boolean;
   booking_id: number;
   message: string;
   days?: number;
   total?: string;
+  /** Plugin 3.0+. 'pending' = waiting for payment, 'confirmed' = booked. */
+  status?: BookingStatus;
+  /** Stripe Checkout page to open when the customer pays now. */
+  checkout_url?: string;
+  /** Key to look the booking up again (GET /bookings/{id}?key=). */
+  access?: string;
+  pay_url?: string;
+  payment_choice?: 'shop' | 'online';
+};
+
+export type BookingState = {
+  booking_id: number;
+  status: BookingStatus;
+  paid: boolean;
+  paid_amount: string;
+  total: string;
+  payment_choice: string;
+  expired: boolean;
+  pay_url: string;
 };
 
 export type BookingPayload = {
@@ -70,4 +95,5 @@ export type BookingPayload = {
   end_date: string;
   notes?: string;
   source?: 'app' | 'website';
+  payment_choice?: 'online' | 'shop';
 };

@@ -1,5 +1,5 @@
 // services/api.ts
-import { AppSettings, Availability, Bike, BookingPayload, BookingResult, FaqItem } from '../types';
+import { AppSettings, Availability, Bike, BookingPayload, BookingResult, BookingState, FaqItem } from '../types';
 
 const BASE_URL = 'https://www.rentbike.nu/wp-json/rentbike/v1';
 
@@ -38,4 +38,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getBooking: (id: number | string, key: string) =>
+    request<BookingState>(`/bookings/${id}?key=${encodeURIComponent(key)}`),
 };

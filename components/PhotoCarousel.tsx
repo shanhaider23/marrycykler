@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     Animated,
     FlatList,
@@ -12,15 +12,7 @@ import {
     View,
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-
-const C = {
-    surface: '#111408',
-    border: '#1E2218',
-    borderGlow: '#2A3A1A',
-    accent: '#8DBF5B',
-    white: '#F0EDE6',
-    muted: '#9A9A8E',
-};
+import { Palette, useTheme } from './ThemeProvider';
 
 const GAP = 14;
 const AUTOPLAY_MS = 4500;
@@ -30,6 +22,8 @@ const AUTOPLAY_MS = 4500;
  * smaller and dimmed. Swipe, use the arrows, or let it advance on its own.
  */
 export default function PhotoCarousel({ images }: { images: string[] }) {
+    const { colors: C } = useTheme();
+    const styles = useMemo(() => makeStyles(C), [C]);
     const { width } = useWindowDimensions();
     const itemWidth = Math.round(Math.min(width * 0.64, 320));
     const itemHeight = Math.round(itemWidth * 1.25);
@@ -144,7 +138,8 @@ export default function PhotoCarousel({ images }: { images: string[] }) {
     );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (C: Palette) =>
+    StyleSheet.create({
     head: {
         flexDirection: 'row',
         alignItems: 'flex-end',
@@ -229,6 +224,6 @@ const styles = StyleSheet.create({
     },
     dotActive: {
         width: 26,
-        backgroundColor: C.accent,
+        backgroundColor: C.accentFill,
     },
 });

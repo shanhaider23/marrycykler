@@ -3,10 +3,10 @@
     "name": "Marry Cykler",
     "slug": "rentbike-mobile",
     "scheme": "rentbike-mobile",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true
     },
@@ -35,7 +35,8 @@
           }
         }
       ],
-      "./plugins/withOptionalScreenFeatures"
+      "./plugins/withOptionalScreenFeatures",
+      "expo-web-browser"
     ],
     "extra": {
       "router": {},

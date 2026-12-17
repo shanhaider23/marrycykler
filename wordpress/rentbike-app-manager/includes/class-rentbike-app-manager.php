@@ -9,6 +9,7 @@ class RentBike_App_Manager {
     const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
     const STATUSES = [
         'new' => 'New',
+        'pending' => 'Awaiting payment',
         'confirmed' => 'Confirmed',
         'completed' => 'Completed',
         'cancelled' => 'Cancelled',
@@ -69,9 +70,29 @@ class RentBike_App_Manager {
         // Website
         add_filter('template_include', [$this, 'template_include'], 99);
         add_filter('pre_get_document_title', [$this, 'document_title'], 99);
+        add_action('wp', [$this, 'setup_seo'], 20);
+        // Old FAQ / About / Contact pages now redirect to the homepage: keep them out of Yoast's sitemap.
+        add_filter('wpseo_exclude_from_sitemap_by_post_ids', function ($ids) {
+            if (!$this->get_settings()['site_enabled']) {
+                return $ids;
+            }
+            foreach (['faq', 'about-us', 'contact-2', 'contact'] as $slug) {
+                $page = get_page_by_path($slug);
+                if ($page) {
+                    $ids[] = $page->ID;
+                }
+            }
+            return $ids;
+        });
         add_action('template_redirect', [$this, 'redirect_old_pages']);
         add_action('init', [$this, 'handle_quick_action'], 20);
         add_action('init', [$this, 'handle_pay_link'], 20);
+        add_action('rentbike_expire_holds', [$this, 'expire_holds']);
+        add_action('init', function () {
+            if (!wp_next_scheduled('rentbike_expire_holds')) {
+                wp_schedule_event(time() + 300, 'hourly', 'rentbike_expire_holds');
+            }
+        });
         add_action('wp_enqueue_scripts', [$this, 'enqueue_site_assets'], 999);
     }
 
@@ -167,6 +188,11 @@ class RentBike_App_Manager {
             'play_url' => '',
             'reviews_shortcode' => '',
             'reviews_url' => '',
+            // Google
+            'seo_title' => '',
+            'seo_description' => '',
+            'geo_lat' => '55.706131',
+            'geo_lng' => '12.532338',
             // SMS to customers (GatewayAPI)
             'sms_enabled' => false,
             'sms_token' => '',
@@ -182,6 +208,9 @@ class RentBike_App_Manager {
             'sms_text_confirmed_pay' => self::SMS_TEXTS['confirmed_pay'],
             // Online payment (Stripe Checkout)
             'pay_enabled' => false,
+            // Instant booking: no confirmation by hand; with online payment the customer pays when booking.
+            'instant_booking' => true,
+            'allow_shop_payment' => false,
             'stripe_secret' => '',
             'stripe_webhook_secret' => '',
             'stripe_currency' => '',
@@ -198,6 +227,8 @@ class RentBike_App_Manager {
             }
         }
         $settings['pay_enabled'] = !empty($settings['pay_enabled']);
+        $settings['instant_booking'] = !empty($settings['instant_booking']);
+        $settings['allow_shop_payment'] = !empty($settings['allow_shop_payment']);
         if (!in_array($settings['stripe_currency'], ['eur', 'dkk'], true)) {
             // Same currency the prices are shown in.
             $settings['stripe_currency'] = preg_match('/€|eur/i', (string) $settings['currency']) ? 'eur' : 'dkk';
@@ -239,6 +270,12 @@ class RentBike_App_Manager {
         $out['booking_email'] = sanitize_email($input['booking_email'] ?? '');
         $out['play_url'] = esc_url_raw(trim((string) ($input['play_url'] ?? '')));
         $out['reviews_url'] = esc_url_raw(trim((string) ($input['reviews_url'] ?? '')));
+        $out['seo_title'] = sanitize_text_field($input['seo_title'] ?? '');
+        $out['seo_description'] = sanitize_textarea_field($input['seo_description'] ?? '');
+        foreach (['geo_lat', 'geo_lng'] as $key) {
+            $value = str_replace(',', '.', trim((string) ($input[$key] ?? '')));
+            $out[$key] = is_numeric($value) ? $value : '';
+        }
         $out['reviews_shortcode'] = sanitize_text_field($input['reviews_shortcode'] ?? '');
         $out['show_banner'] = !empty($input['show_banner']);
         $out['site_enabled'] = !empty($input['site_enabled']);
@@ -257,6 +294,8 @@ class RentBike_App_Manager {
             $out[$key] = !empty($input[$key . '_remove']) ? '' : ($typed !== '' ? sanitize_text_field($typed) : $saved_key);
         }
         $out['pay_enabled'] = !empty($input['pay_enabled']);
+        $out['instant_booking'] = !empty($input['instant_booking']);
+        $out['allow_shop_payment'] = !empty($input['allow_shop_payment']);
         $out['stripe_currency'] = in_array($input['stripe_currency'] ?? '', ['eur', 'dkk'], true) ? $input['stripe_currency'] : '';
         $out['sms_text_confirmed_pay'] = sanitize_textarea_field($input['sms_text_confirmed_pay'] ?? '');
         $out['sms_region'] = ($input['sms_region'] ?? '') === 'com' ? 'com' : 'eu';
@@ -295,7 +334,7 @@ class RentBike_App_Manager {
 
         // Empty text fields fall back to defaults so the app never gets blanks.
         foreach ($out as $key => $value) {
-            if ($value === '' && !in_array($key, ['play_url', 'reviews_url', 'reviews_shortcode', 'notice_banner', 'location_note', 'sms_token', 'stripe_secret', 'stripe_webhook_secret', 'stripe_currency'], true)) {
+            if ($value === '' && !in_array($key, ['play_url', 'reviews_url', 'reviews_shortcode', 'notice_banner', 'location_note', 'seo_title', 'seo_description', 'sms_token', 'stripe_secret', 'stripe_webhook_secret', 'stripe_currency'], true)) {
                 unset($out[$key]);
             }
         }
@@ -468,14 +507,41 @@ class RentBike_App_Manager {
                     </tr>
                 </table>
 
+                <h2 id="seo">Google (SEO)</h2>
+                <p>How the homepage shows up in Google search results. Leave empty to use the automatic text (it uses your cheapest price and stays up to date).</p>
+                <table class="form-table">
+                    <?php $this->text_field('seo_title', 'Google title', $s, 'Best under 60 characters, with "bike rental" and "Copenhagen" in it. Automatic now: ' . $this->auto_seo('title')); ?>
+                    <?php $this->textarea_field('seo_description', 'Google description', $s, 'Best 120 to 160 characters. Automatic now: ' . $this->auto_seo('description')); ?>
+                    <?php $this->text_field('geo_lat', 'Map latitude', $s, 'Where the shop is, for Google Maps. Already set for Frederiksborgvej 50C.'); ?>
+                    <?php $this->text_field('geo_lng', 'Map longitude', $s); ?>
+                </table>
+
+                <h2 id="booking-mode">How booking works</h2>
+                <table class="form-table">
+                    <tr>
+                        <th scope="row">Instant booking</th>
+                        <td>
+                            <label><input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[instant_booking]" value="1" <?php checked($s['instant_booking']); ?> /> Customers book straight away when bikes are free. No confirmation by you.</label>
+                            <p class="description">With online payment on, the customer pays when booking and the booking is confirmed as soon as the payment goes through. Bikes are held for 30 minutes while they pay. You get an email for every booking. Turn this off to confirm every request yourself (the old way).</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Pay in the shop</th>
+                        <td>
+                            <label><input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[allow_shop_payment]" value="1" <?php checked($s['allow_shop_payment']); ?> /> Customers may choose to pay in the shop instead of online</label>
+                            <p class="description">Off: everyone pays online when booking (once online payment is set up below).</p>
+                        </td>
+                    </tr>
+                </table>
+
                 <h2 id="payments">Online payment (Stripe)</h2>
-                <p>When you confirm a booking, the customer's confirmation email and SMS get a <strong>Pay</strong> link. They pay the full rental price on Stripe's secure page with card, MobilePay, Apple Pay or Google Pay. The booking is then marked <strong>Paid</strong>. Turn on the payment methods you want in your Stripe Dashboard under Settings → Payment methods.</p>
+                <p>Customers pay the full rental price on Stripe's secure page with card, MobilePay, Apple Pay or Google Pay. With <strong>instant booking</strong> they pay when booking; without it they get a <strong>Pay</strong> link when you confirm. Turn on the payment methods you want in your Stripe Dashboard under Settings → Payment methods.</p>
                 <?php $mode = strpos($s['stripe_secret'], '_test_') !== false ? 'TEST mode (no real money)' : ($s['stripe_secret'] ? 'LIVE mode (real payments)' : ''); ?>
                 <table class="form-table">
                     <tr>
                         <th scope="row">Online payment</th>
                         <td>
-                            <label><input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[pay_enabled]" value="1" <?php checked($s['pay_enabled']); ?> /> Send a payment link when I confirm a booking</label>
+                            <label><input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[pay_enabled]" value="1" <?php checked($s['pay_enabled']); ?> /> Take online payments with Stripe</label>
                             <?php if ($mode) : ?><p class="description"><strong><?php echo esc_html($mode); ?></strong></p><?php endif; ?>
                         </td>
                     </tr>
@@ -539,6 +605,16 @@ class RentBike_App_Manager {
             </form>
         </div>
         <?php
+    }
+
+    /** The automatic Google title / description (for the settings page hints). */
+    private function auto_seo($which) {
+        $s = $this->get_settings();
+        $from = $this->from_price();
+        if ($which === 'title') {
+            return 'Bike Rental in Copenhagen' . ($from ? ' from ' . $from . '/day' : '') . ' | ' . $s['business_name'];
+        }
+        return 'Rent city, cargo and e-bikes in Copenhagen, close to Nørrebro.' . ($from ? ' From ' . $from . ' a day,' : '') . ' lock and lights included, no deposit. Book online in under a minute.';
     }
 
     private function text_field($key, $label, $settings, $help = '') {
@@ -856,6 +932,107 @@ class RentBike_App_Manager {
         $this->send_booking_sms($booking_id, $status);
     }
 
+    /**
+     * Instant booking: the booking is confirmed (paid online, or to be paid in the shop).
+     * Tells the customer (email + SMS) and the owner (email). Sent once.
+     */
+    private function notify_instant($booking_id, $paid) {
+        if (get_post_meta($booking_id, 'notified_confirmed', true)) {
+            return;
+        }
+        update_post_meta($booking_id, 'notified_confirmed', current_time('mysql'));
+
+        $s = $this->get_settings();
+        $f = $this->booking_fields($booking_id);
+        $notes = (string) get_post_meta($booking_id, 'notes', true);
+        $days = (int) round((strtotime($f['end_date']) - strtotime($f['start_date'])) / DAY_IN_SECONDS) + 1;
+        $money = $this->format_price($paid ? get_post_meta($booking_id, 'paid_amount', true) : $f['total']);
+        $pay_line = $paid ? "Paid: {$money} (thank you!)" : ($money ? "To pay in the shop at pick-up: {$money} (cash, card or MobilePay)" : 'You pay in the shop at pick-up.');
+
+        $details = "Bike: {$f['quantity']} x {$f['bike_type']}\nFrom: {$f['start_date']}\nTo: {$f['end_date']} ({$days} " . ($days === 1 ? 'day' : 'days') . ")\n";
+
+        if ($f['email']) {
+            $body = "Hi {$f['name']},\n\nYour booking #{$booking_id} is confirmed.\n\n{$details}{$pay_line}\n\n";
+            $body .= "Pick-up: {$s['address']}\nQuestions or changes? WhatsApp or call us on {$s['phone']}.\n\nSee you soon,\n{$s['business_name']}\n";
+            $sent = wp_mail($f['email'], 'Booking #' . $booking_id . ' confirmed - ' . $s['business_name'], $body, ['Reply-To: ' . $s['business_name'] . ' <' . $s['booking_email'] . '>']);
+            $this->log_message($booking_id, 'Confirmed email', $sent, $sent ? 'to ' . $f['email'] : 'WordPress could not send the email');
+        }
+
+        $owner = 'New booking #' . $booking_id . ' - ' . ($paid ? 'PAID ' . $money : 'pays ' . ($money ?: '') . ' in the shop') . "\n\n";
+        $owner .= "Name: {$f['name']}\nEmail: {$f['email']}\nPhone: " . ($f['phone'] ?: '-') . "\n{$details}Notes: " . ($notes ?: '-') . "\n\n";
+        $owner .= "Cancel (tells the customer, frees the bikes):\n" . $this->quick_url($booking_id, 'cancelled') . "\n\n";
+        $owner .= 'Open in WordPress: ' . admin_url('post.php?post=' . $booking_id . '&action=edit') . "\n";
+        wp_mail(
+            $s['booking_email'],
+            'New booking #' . $booking_id . ': ' . $f['quantity'] . ' x ' . $f['bike_type'] . ', ' . $this->sms_dates($f['start_date'], $f['end_date']) . ($paid ? ' (paid ' . $money . ')' : ' (pay in shop)'),
+            $owner,
+            $f['email'] ? ['Reply-To: ' . $f['name'] . ' <' . $f['email'] . '>'] : []
+        );
+
+        $this->send_booking_sms($booking_id, 'confirmed');
+    }
+
+    /**
+     * Bookings waiting for payment hold their bikes for 35 minutes. After that,
+     * unless Stripe says they were paid, they are cancelled and the bikes are free again.
+     */
+    public function expire_holds($booking_id = 0) {
+        if ($booking_id) {
+            $ids = [(int) $booking_id];
+        } else {
+            if (get_transient('rentbike_holds_checked')) {
+                return;
+            }
+            set_transient('rentbike_holds_checked', 1, MINUTE_IN_SECONDS);
+            $ids = get_posts([
+                'post_type' => 'rentbike_booking',
+                'post_status' => 'publish',
+                'numberposts' => 100,
+                'fields' => 'ids',
+                'meta_query' => [['key' => 'status', 'value' => 'pending']],
+            ]);
+        }
+        foreach ($ids as $id) {
+            if (get_post_meta($id, 'status', true) !== 'pending') {
+                continue;
+            }
+            $until = (int) get_post_meta($id, 'hold_until', true);
+            if ($until && $until >= time()) {
+                continue;
+            }
+            $this->refresh_payment($id);
+            if ($this->is_paid($id)) {
+                continue;
+            }
+            update_post_meta($id, 'status', 'cancelled');
+            update_post_meta($id, 'hold_expired', 1);
+            $this->log_message($id, 'Reservation', true, 'Released: not paid within 30 minutes');
+        }
+    }
+
+    /** Booking status for the app after payment: GET /bookings/{id}?key=... */
+    public function api_get_booking(WP_REST_Request $request) {
+        $id = absint($request['id']);
+        if (!$id || get_post_type($id) !== 'rentbike_booking' || !hash_equals($this->pay_key($id), (string) $request->get_param('key'))) {
+            return new WP_Error('not_found', 'Booking not found.', ['status' => 404]);
+        }
+        if (get_post_meta($id, 'status', true) === 'pending') {
+            $this->refresh_payment($id);
+            $this->expire_holds($id);
+        }
+        $f = $this->booking_fields($id);
+        return rest_ensure_response([
+            'booking_id' => $id,
+            'status' => get_post_meta($id, 'status', true) ?: 'new',
+            'paid' => $this->is_paid($id),
+            'paid_amount' => (string) get_post_meta($id, 'paid_amount', true),
+            'total' => $f['total'],
+            'payment_choice' => (string) get_post_meta($id, 'payment_choice', true),
+            'expired' => (bool) get_post_meta($id, 'hold_expired', true),
+            'pay_url' => $this->can_pay_online($id) ? $this->pay_url($id) : '',
+        ]);
+    }
+
     /** Phone number as GatewayAPI wants it: digits with country code. Danish 8-digit numbers get 45. */
     public function normalize_msisdn($raw) {
         $raw = trim((string) $raw);
@@ -879,7 +1056,7 @@ class RentBike_App_Manager {
             return;
         }
         $template = $s['sms_text_' . $event];
-        if ($event === 'confirmed' && $this->can_pay_online($booking_id) && trim($s['sms_text_confirmed_pay']) !== '') {
+        if ($event === 'confirmed' && $this->can_pay_online($booking_id) && get_post_meta($booking_id, 'payment_choice', true) !== 'shop' && trim($s['sms_text_confirmed_pay']) !== '') {
             $template = $s['sms_text_confirmed_pay'];
         }
         $text = $this->sms_text($template, [
@@ -1115,7 +1292,7 @@ class RentBike_App_Manager {
             }
         } elseif ($column === 'rb_status') {
             $status = $get('status') ?: 'new';
-            $colors = ['new' => '#b26a00', 'confirmed' => '#1a7f37', 'completed' => '#57606a', 'cancelled' => '#cf222e'];
+            $colors = ['new' => '#b26a00', 'pending' => '#8250df', 'confirmed' => '#1a7f37', 'completed' => '#57606a', 'cancelled' => '#cf222e'];
             echo '<strong style="color:' . esc_attr($colors[$status] ?? '#57606a') . '">' . esc_html(self::STATUSES[$status] ?? $status) . '</strong>';
         } elseif ($column === 'rb_paid') {
             if ($this->is_paid($post_id)) {
@@ -1141,6 +1318,7 @@ class RentBike_App_Manager {
         register_rest_route('rentbike/v1', '/faq', ['methods' => 'GET', 'callback' => [$this, 'api_get_faq']] + $public);
         register_rest_route('rentbike/v1', '/availability', ['methods' => 'GET', 'callback' => [$this, 'api_get_availability']] + $public);
         register_rest_route('rentbike/v1', '/bookings', ['methods' => 'POST', 'callback' => [$this, 'api_create_booking']] + $public);
+        register_rest_route('rentbike/v1', '/bookings/(?P<id>\d+)', ['methods' => 'GET', 'callback' => [$this, 'api_get_booking']] + $public);
         register_rest_route('rentbike/v1', '/stripe-webhook', ['methods' => 'POST', 'callback' => [$this, 'api_stripe_webhook']] + $public);
     }
 
@@ -1189,9 +1367,15 @@ class RentBike_App_Manager {
         ]);
         $total = 0;
         foreach ($ids as $id) {
-            if (get_post_meta($id, 'status', true) !== 'cancelled') {
-                $total += max(1, (int) get_post_meta($id, 'quantity', true));
+            $status = get_post_meta($id, 'status', true);
+            if ($status === 'cancelled') {
+                continue;
             }
+            // Waiting for payment: counts only while the 35-minute hold lasts.
+            if ($status === 'pending' && (int) get_post_meta($id, 'hold_until', true) < time()) {
+                continue;
+            }
+            $total += max(1, (int) get_post_meta($id, 'quantity', true));
         }
         return $total;
     }
@@ -1205,6 +1389,7 @@ class RentBike_App_Manager {
     }
 
     public function api_get_availability(WP_REST_Request $request) {
+        $this->expire_holds();
         $start = (string) $request->get_param('start_date');
         $end = (string) $request->get_param('end_date');
         if (!$this->valid_date($start) || !$this->valid_date($end) || $end < $start) {
@@ -1222,6 +1407,8 @@ class RentBike_App_Manager {
         if (!is_array($data)) {
             $data = $request->get_body_params();
         }
+
+        $this->expire_holds();
 
         // Hidden field on the website form. People never fill it in, spam bots do.
         if (!empty($data['website'])) {
@@ -1294,6 +1481,12 @@ class RentBike_App_Manager {
             }
         }
 
+        $s = $this->get_settings();
+        $instant = $s['instant_booking'];
+        $choice = sanitize_key($data['payment_choice'] ?? '') === 'shop' && $s['allow_shop_payment'] ? 'shop' : 'online';
+        $pay_now = $instant && $this->payments_ready() && is_numeric($total) && (float) $total > 0 && $choice !== 'shop';
+        $status = !$instant ? 'new' : ($pay_now ? 'pending' : 'confirmed');
+
         $booking_id = wp_insert_post([
             'post_type' => 'rentbike_booking',
             'post_status' => 'publish',
@@ -1317,19 +1510,58 @@ class RentBike_App_Manager {
             'notes' => $notes,
             'total' => $total,
             'source' => $source,
-            'status' => 'new',
+            'status' => $status,
         ];
         foreach ($fields as $key => $value) {
             update_post_meta($booking_id, $key, $value);
         }
 
-        $this->send_booking_emails($booking_id, $fields, $days);
-        $this->send_booking_sms($booking_id, 'received');
+        // Old flow: the owner confirms each request by hand.
+        if (!$instant) {
+            $this->send_booking_emails($booking_id, $fields, $days);
+            $this->send_booking_sms($booking_id, 'received');
+            return rest_ensure_response([
+                'success' => true,
+                'booking_id' => $booking_id,
+                'status' => 'new',
+                'message' => 'Booking request received.',
+                'days' => $days,
+                'total' => $total,
+            ]);
+        }
 
+        // Instant booking, pay now: hold the bikes and send the customer to Stripe.
+        if ($pay_now) {
+            $session = $this->create_checkout($booking_id, true);
+            $url = is_wp_error($session) ? '' : (string) ($session['url'] ?? '');
+            if (!$url || !preg_match('#^https://([a-z0-9-]+\.)*stripe\.com/#i', $url)) {
+                update_post_meta($booking_id, 'status', 'cancelled');
+                $this->log_message($booking_id, 'Payment', false, is_wp_error($session) ? $session->get_error_message() : 'No checkout link from Stripe');
+                return new WP_Error('payment_failed', 'The payment could not be started. Please try again in a moment, or contact us on WhatsApp.', ['status' => 502]);
+            }
+            return rest_ensure_response([
+                'success' => true,
+                'booking_id' => $booking_id,
+                'status' => 'pending',
+                'message' => 'Continue to payment.',
+                'checkout_url' => $url,
+                'access' => $this->pay_key($booking_id),
+                'pay_url' => $this->pay_url($booking_id),
+                'days' => $days,
+                'total' => $total,
+            ]);
+        }
+
+        // Instant booking, pay in the shop (chosen, or online payment is not set up).
+        update_post_meta($booking_id, 'payment_choice', 'shop');
+        $this->notify_instant($booking_id, false);
         return rest_ensure_response([
             'success' => true,
             'booking_id' => $booking_id,
-            'message' => 'Booking request received.',
+            'status' => 'confirmed',
+            'message' => 'Booking confirmed.',
+            'access' => $this->pay_key($booking_id),
+            'payment_choice' => 'shop',
             'days' => $days,
             'total' => $total,
         ]);
@@ -1435,7 +1667,7 @@ class RentBike_App_Manager {
         return is_array($data) ? $data : new WP_Error('stripe', 'Unexpected answer from Stripe.');
     }
 
-    private function create_checkout($booking_id) {
+    private function create_checkout($booking_id, $hold = false) {
         $s = $this->get_settings();
         $f = $this->booking_fields($booking_id);
         $back = $this->pay_url($booking_id);
@@ -1456,6 +1688,11 @@ class RentBike_App_Manager {
         ];
         if (is_email($f['email'])) {
             $params['customer_email'] = $f['email'];
+        }
+        if ($hold) {
+            // Stripe's shortest allowed checkout is 30 minutes; the bikes stay held a little longer.
+            $params['expires_at'] = time() + 31 * MINUTE_IN_SECONDS;
+            update_post_meta($booking_id, 'hold_until', time() + 35 * MINUTE_IN_SECONDS);
         }
         $session = $this->stripe_request('POST', 'checkout/sessions', $params);
         if (!is_wp_error($session) && !empty($session['id'])) {
@@ -1496,6 +1733,19 @@ class RentBike_App_Manager {
         $money = $this->format_price($amount);
         $this->log_message($booking_id, 'Payment', true, $money . ' received through Stripe');
 
+        // Instant booking: paying is what confirms the booking.
+        $status_now = get_post_meta($booking_id, 'status', true);
+        if ($status_now === 'pending' || ($status_now === 'cancelled' && get_post_meta($booking_id, 'hold_expired', true))) {
+            if ($status_now === 'cancelled') {
+                $this->log_message($booking_id, 'Reservation', false, 'Paid after the 30-minute hold ran out: check the bikes are still free');
+            }
+            update_post_meta($booking_id, 'status', 'confirmed');
+            delete_post_meta($booking_id, 'hold_until');
+            delete_post_meta($booking_id, 'hold_expired');
+            $this->notify_instant($booking_id, true);
+            return;
+        }
+
         if ($f['email']) {
             $body = "Hi {$f['name']},\n\nThank you! We received your payment of {$money} for booking #{$booking_id}.\n\n";
             $body .= "Bike: {$f['quantity']} x {$f['bike_type']}\nFrom: {$f['start_date']}\nTo: {$f['end_date']}\n\nPick-up: {$s['address']}\nQuestions? WhatsApp or call us on {$s['phone']}.\n\nSee you soon,\n{$s['business_name']}\n";
@@ -1525,7 +1775,6 @@ class RentBike_App_Manager {
 
         $s = $this->get_settings();
         $f = $this->booking_fields($id);
-        $status = get_post_meta($id, 'status', true) ?: 'new';
         $contact = '<p class="muted">Questions? WhatsApp or call ' . esc_html($s['phone']) . '.</p>';
 
         // Back from Stripe after paying.
@@ -1538,6 +1787,8 @@ class RentBike_App_Manager {
         if (!$this->is_paid($id)) {
             $this->refresh_payment($id);
         }
+        $this->expire_holds($id);
+        $status = get_post_meta($id, 'status', true) ?: 'new';
 
         $summary = '<table>'
             . '<tr><th>Booking</th><td>#' . esc_html($id) . '</td></tr>'
@@ -1547,14 +1798,18 @@ class RentBike_App_Manager {
             . '<tr><th>Total</th><td><strong>' . esc_html($this->format_price($f['total']) ?: '-') . '</strong></td></tr>'
             . '</table>';
 
+        $back = '<p class="muted"><a href="' . esc_url(home_url('/')) . '">Back to ' . esc_html($s['business_name']) . '</a></p>';
         if ($this->is_paid($id)) {
             $paid = $this->format_price(get_post_meta($id, 'paid_amount', true));
-            $this->quick_page('Thank you, booking #' . $id . ' is paid', '<p class="ok">✓ We received ' . esc_html($paid) . '. A receipt is on its way to your email.</p>' . $summary . $contact);
+            $this->quick_page('Thank you! Booking #' . $id . ' is confirmed', '<p class="ok">✓ We received ' . esc_html($paid) . '. Your confirmation is on its way to your email.</p>' . $summary . $contact . $back);
+        }
+        if ($status === 'cancelled' && get_post_meta($id, 'hold_expired', true)) {
+            $this->quick_page('Reservation expired', '<p>The payment was not completed within 30 minutes, so the bikes were released. Nothing was charged.</p><p><a href="' . esc_url(home_url('/#book')) . '">Book again</a></p>' . $contact);
         }
         if ($status === 'cancelled') {
             $this->quick_page('Booking #' . $id . ' is cancelled', '<p>This booking was cancelled, so there is nothing to pay.</p>' . $contact);
         }
-        if ($status !== 'confirmed') {
+        if (!in_array($status, ['confirmed', 'pending'], true)) {
             $this->quick_page('Booking #' . $id . ' is not confirmed yet', '<p>We send you a payment link as soon as we confirm your booking.</p>' . $contact);
         }
         if (!$this->can_pay_online($id)) {
@@ -1564,7 +1819,16 @@ class RentBike_App_Manager {
         $choice = get_post_meta($id, 'payment_choice', true);
 
         // "Pay in the shop instead"
-        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['rbchoice'] ?? '') === 'shop') {
+        $shop_allowed = $status === 'confirmed' || ($status === 'pending' && $s['allow_shop_payment']);
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['rbchoice'] ?? '') === 'shop' && $shop_allowed) {
+            if ($status === 'pending') {
+                update_post_meta($id, 'payment_choice', 'shop');
+                update_post_meta($id, 'payment_choice_at', current_time('mysql'));
+                update_post_meta($id, 'status', 'confirmed');
+                delete_post_meta($id, 'hold_until');
+                $this->notify_instant($id, false);
+                $choice = 'shop';
+            }
             if ($choice !== 'shop') {
                 update_post_meta($id, 'payment_choice', 'shop');
                 update_post_meta($id, 'payment_choice_at', current_time('mysql'));
@@ -1584,7 +1848,7 @@ class RentBike_App_Manager {
         }
 
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
-            $session = $this->create_checkout($id);
+            $session = $this->create_checkout($id, $status === 'pending');
             $url = is_wp_error($session) ? '' : (string) ($session['url'] ?? '');
             if ($url && preg_match('#^https://([a-z0-9-]+\.)*stripe\.com/#i', $url)) {
                 wp_redirect($url, 303);
@@ -1598,9 +1862,13 @@ class RentBike_App_Manager {
         if ($choice === 'shop') {
             $note .= '<p class="muted">You chose to pay in the shop. You can still pay online here if you prefer.</p>';
         }
+        if ($status === 'pending') {
+            $until = (int) get_post_meta($id, 'hold_until', true);
+            $note .= '<p class="muted">Your bikes are held for you' . ($until ? ' until ' . esc_html(wp_date('H:i', $until)) : '') . '. Pay now to confirm the booking.</p>';
+        }
         $button = '<form method="post"><input type="hidden" name="rbchoice" value="online"><button type="submit">Pay ' . esc_html($this->format_price($f['total'])) . ' online</button></form>'
             . '<p class="muted">Card, MobilePay, Apple Pay or Google Pay. Secure payment by Stripe; we never see your card details.</p>'
-            . ($choice === 'shop' ? '' : '<form method="post"><input type="hidden" name="rbchoice" value="shop"><button type="submit" class="ghost">Pay in the shop instead</button></form>'
+            . ($choice === 'shop' || !$shop_allowed ? '' : '<form method="post"><input type="hidden" name="rbchoice" value="shop"><button type="submit" class="ghost">Pay in the shop instead</button></form>'
                 . '<p class="muted">Pay with cash, card or MobilePay when you pick up the bikes.</p>');
         $this->quick_page('Pay for booking #' . $id, $note . $summary . $button);
     }
@@ -1753,6 +2021,225 @@ class RentBike_App_Manager {
     }
 
     /* ------------------------------------------------------------------
+     * Search engines (SEO)
+     * ---------------------------------------------------------------- */
+
+    /** Cheapest day price, formatted, or ''. */
+    private function from_price() {
+        $prices = [];
+        foreach ($this->get_bikes(true) as $bike) {
+            if (is_numeric($bike['price_per_day'])) {
+                $prices[] = (float) $bike['price_per_day'];
+            }
+        }
+        return $prices ? $this->format_price(min($prices)) : '';
+    }
+
+    /** Title shown in Google and on the browser tab. */
+    public function seo_title() {
+        $s = $this->get_settings();
+        if ($this->site_view() === 'privacy') {
+            return 'Privacy Policy | ' . $s['business_name'];
+        }
+        if (trim($s['seo_title']) !== '') {
+            return $s['seo_title'];
+        }
+        $from = $this->from_price();
+        return 'Bike Rental in Copenhagen' . ($from ? ' from ' . $from . '/day' : '') . ' | ' . $s['business_name'];
+    }
+
+    /** Text shown under the title in Google. Best kept between 120 and 160 characters. */
+    public function seo_description() {
+        $s = $this->get_settings();
+        if ($this->site_view() === 'privacy') {
+            return 'How ' . $s['business_name'] . ' handles the personal data you share when you book a bike on our website or app.';
+        }
+        if (trim($s['seo_description']) !== '') {
+            return $s['seo_description'];
+        }
+        $from = $this->from_price();
+        return 'Rent city, cargo and e-bikes in Copenhagen, close to Nørrebro.' . ($from ? ' From ' . $from . ' a day,' : '') . ' lock and lights included, no deposit. Book online in under a minute.';
+    }
+
+    public function seo_image() {
+        $s = $this->get_settings();
+        return $s['gallery'] ? $s['gallery'][0] : '';
+    }
+
+    public function seo_canonical() {
+        return $this->site_view() === 'privacy' ? home_url('/privacy-policy/') : home_url('/');
+    }
+
+    private function seo_plugin_active() {
+        return defined('WPSEO_VERSION') || defined('RANK_MATH_VERSION') || defined('AIOSEO_VERSION') || defined('SEOPRESS_VERSION');
+    }
+
+    /** Runs once WordPress knows which page is shown: points Yoast (or our own tags) at the right texts. */
+    public function setup_seo() {
+        if (!$this->site_view()) {
+            return;
+        }
+        $title = function () {
+            return $this->seo_title();
+        };
+        $description = function () {
+            return $this->seo_description();
+        };
+        $canonical = function () {
+            return $this->seo_canonical();
+        };
+        add_filter('pre_get_document_title', $title, 99);
+
+        if (defined('WPSEO_VERSION')) {
+            add_filter('wpseo_title', $title, 99);
+            add_filter('wpseo_metadesc', $description, 99);
+            add_filter('wpseo_opengraph_title', $title, 99);
+            add_filter('wpseo_opengraph_desc', $description, 99);
+            add_filter('wpseo_twitter_title', $title, 99);
+            add_filter('wpseo_twitter_description', $description, 99);
+            add_filter('wpseo_canonical', $canonical, 99);
+            add_filter('wpseo_opengraph_url', $canonical, 99);
+            add_filter('wpseo_robots', function () {
+                return 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
+            }, 99);
+            $image = $this->seo_image();
+            if ($image) {
+                add_action('wpseo_add_opengraph_images', function ($images) use ($image) {
+                    if (is_object($images) && method_exists($images, 'add_image_by_url')) {
+                        $images->add_image_by_url($image);
+                    }
+                });
+                add_filter('wpseo_twitter_image', function () use ($image) {
+                    return $image;
+                }, 99);
+            }
+        } elseif (!$this->seo_plugin_active()) {
+            add_action('wp_head', [$this, 'print_seo_tags'], 1);
+        }
+    }
+
+    /** Our own meta tags when no SEO plugin is installed. */
+    public function print_seo_tags() {
+        $s = $this->get_settings();
+        $title = $this->seo_title();
+        $description = $this->seo_description();
+        $url = $this->seo_canonical();
+        $image = $this->seo_image();
+        echo '<meta name="description" content="' . esc_attr($description) . '">' . "\n";
+        echo '<meta name="robots" content="index, follow, max-image-preview:large">' . "\n";
+        if (!is_singular()) {
+            echo '<link rel="canonical" href="' . esc_url($url) . '">' . "\n";
+        }
+        echo '<meta property="og:type" content="website">' . "\n";
+        echo '<meta property="og:site_name" content="' . esc_attr($s['business_name']) . '">' . "\n";
+        echo '<meta property="og:locale" content="' . esc_attr(str_replace('-', '_', get_bloginfo('language'))) . '">' . "\n";
+        echo '<meta property="og:title" content="' . esc_attr($title) . '">' . "\n";
+        echo '<meta property="og:description" content="' . esc_attr($description) . '">' . "\n";
+        echo '<meta property="og:url" content="' . esc_url($url) . '">' . "\n";
+        if ($image) {
+            echo '<meta property="og:image" content="' . esc_url($image) . '">' . "\n";
+        }
+        echo '<meta name="twitter:card" content="summary_large_image">' . "\n";
+    }
+
+    /** Structured data for Google: the shop (address, map, hours, prices) and the FAQ. */
+    public function seo_schema() {
+        $s = $this->get_settings();
+        $home = home_url('/');
+        $codes = ['monday' => 'Monday', 'tuesday' => 'Tuesday', 'wednesday' => 'Wednesday', 'thursday' => 'Thursday', 'friday' => 'Friday', 'saturday' => 'Saturday', 'sunday' => 'Sunday'];
+
+        $hours = [];
+        foreach ($s['opening_hours'] as $day => $h) {
+            if (!$h['closed']) {
+                $hours[] = ['@type' => 'OpeningHoursSpecification', 'dayOfWeek' => 'https://schema.org/' . $codes[$day], 'opens' => $h['open'], 'closes' => $h['close']];
+            }
+        }
+
+        $currency = $s['stripe_currency'] === 'dkk' ? 'DKK' : 'EUR';
+        $offers = [];
+        $prices = [];
+        foreach ($this->get_bikes(true) as $bike) {
+            if (!is_numeric($bike['price_per_day'])) {
+                continue;
+            }
+            $prices[] = (float) $bike['price_per_day'];
+            $offer = [
+                '@type' => 'Offer',
+                'name' => $bike['name'] . ' rental',
+                'description' => $bike['description'],
+                'price' => (string) (0 + $bike['price_per_day']),
+                'priceCurrency' => $currency,
+                'url' => $home . '#prices',
+                'priceSpecification' => ['@type' => 'UnitPriceSpecification', 'price' => (string) (0 + $bike['price_per_day']), 'priceCurrency' => $currency, 'unitCode' => 'DAY', 'unitText' => 'per day'],
+                'itemOffered' => ['@type' => 'Product', 'name' => $bike['name']],
+            ];
+            if ($bike['image']) {
+                $offer['itemOffered']['image'] = $bike['image'];
+            }
+            $offers[] = $offer;
+        }
+
+        $parts = preg_split('/\s*,\s*/', $s['address']);
+        $street = $parts[0] ?? $s['address'];
+        $postal = '';
+        $city = 'København';
+        if (isset($parts[1]) && preg_match('/^(\d{4})\s+(.+)$/', $parts[1], $m)) {
+            $postal = $m[1];
+            $city = $m[2];
+        }
+
+        $store = [
+            '@type' => ['BicycleStore', 'LocalBusiness'],
+            '@id' => $home . '#shop',
+            'name' => $s['business_name'],
+            'description' => $this->seo_description(),
+            'url' => $home,
+            'telephone' => $s['phone'],
+            'email' => $s['email'],
+            'address' => array_filter(['@type' => 'PostalAddress', 'streetAddress' => $street, 'postalCode' => $postal, 'addressLocality' => $city, 'addressRegion' => 'Hovedstaden', 'addressCountry' => 'DK']),
+            'areaServed' => ['@type' => 'City', 'name' => 'Copenhagen'],
+            'hasMap' => 'https://www.google.com/maps/search/?api=1&query=' . rawurlencode($s['business_name'] . ', ' . $s['address']),
+            'openingHoursSpecification' => $hours,
+            'currenciesAccepted' => $currency,
+            'paymentAccepted' => 'Cash, Credit Card, MobilePay',
+            'potentialAction' => ['@type' => 'ReserveAction', 'target' => $home . '#book', 'name' => 'Book a bike'],
+        ];
+        if (is_numeric($s['geo_lat']) && is_numeric($s['geo_lng'])) {
+            $store['geo'] = ['@type' => 'GeoCoordinates', 'latitude' => (float) $s['geo_lat'], 'longitude' => (float) $s['geo_lng']];
+        }
+        if ($prices) {
+            $low = $this->format_price(min($prices));
+            $high = $this->format_price(max($prices));
+            $store['priceRange'] = $low === $high ? $low . ' per day' : $low . '–' . $high . ' per day';
+        }
+        if ($s['gallery']) {
+            $store['image'] = array_slice($s['gallery'], 0, 5);
+        }
+        $same = array_values(array_filter([$s['reviews_url'], $s['play_url']]));
+        if ($same) {
+            $store['sameAs'] = $same;
+        }
+        if ($offers) {
+            $store['makesOffer'] = $offers;
+        }
+
+        $graph = [$store];
+        $faq = array_filter($this->get_faq(), function ($item) {
+            return $item['question'] !== '' && $item['answer'] !== '';
+        });
+        if ($faq) {
+            $graph[] = [
+                '@type' => 'FAQPage',
+                '@id' => $home . '#faq',
+                'mainEntity' => array_values(array_map(function ($item) {
+                    return ['@type' => 'Question', 'name' => $item['question'], 'acceptedAnswer' => ['@type' => 'Answer', 'text' => $item['answer']]];
+                }, $faq)),
+            ];
+        }
+        return ['@context' => 'https://schema.org', '@graph' => $graph];
+    }
+
+    /* ------------------------------------------------------------------
      * Website
      * ---------------------------------------------------------------- */
 
@@ -1816,7 +2303,7 @@ class RentBike_App_Manager {
         $map = ['faq' => 'faq', 'about-us' => 'about', 'contact-2' => 'contact', 'contact' => 'contact'];
         foreach ($map as $slug => $anchor) {
             if (is_page($slug)) {
-                wp_safe_redirect(home_url('/#' . $anchor), 302);
+                wp_safe_redirect(home_url('/#' . $anchor), 301);
                 exit;
             }
         }
@@ -1831,6 +2318,17 @@ class RentBike_App_Manager {
         // The file time is part of the address, so the host's cache can never serve an old copy after an update.
         $css_version = RENTBIKE_VERSION . '.' . (int) @filemtime(RENTBIKE_DIR . 'assets/site.css');
         $js_version = RENTBIKE_VERSION . '.' . (int) @filemtime(RENTBIKE_DIR . 'assets/site.js');
+        // WordPress's emoji script is not needed on this page.
+        remove_action('wp_head', 'print_emoji_detection_script', 7);
+        remove_action('wp_print_styles', 'print_emoji_styles');
+        // The new design draws the whole page itself: the theme's and Elementor's files are not used, so skip them.
+        foreach (['wp_scripts', 'wp_styles'] as $registry) {
+            foreach ((array) $registry()->queue as $handle) {
+                if (preg_match('/^(astra|elementor|e-animation|elementskit|premium-addons|pa-|eael)/i', $handle)) {
+                    $registry === 'wp_scripts' ? wp_dequeue_script($handle) : wp_dequeue_style($handle);
+                }
+            }
+        }
         wp_enqueue_style('rentbike-site', RENTBIKE_URL . 'assets/site.css', [], $css_version);
         wp_enqueue_script('rentbike-site', RENTBIKE_URL . 'assets/site.js', [], $js_version, true);
 
@@ -1840,6 +2338,9 @@ class RentBike_App_Manager {
         }
         wp_localize_script('rentbike-site', 'RENTBIKE', [
             'api' => esc_url_raw(rest_url('rentbike/v1')),
+            'instant' => $s['instant_booking'],
+            'payments' => $this->payments_ready(),
+            'allowShop' => $s['allow_shop_payment'] && $this->payments_ready(),
             'currency' => $s['currency'],
             'whatsapp' => $s['whatsapp'],
             'hours' => $s['opening_hours'],

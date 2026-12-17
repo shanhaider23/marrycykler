@@ -32,27 +32,6 @@ foreach ($bikes as $bike) {
 }
 $from_price = $prices ? $rb->format_price(min($prices)) : '';
 
-$day_codes = ['monday' => 'Mo', 'tuesday' => 'Tu', 'wednesday' => 'We', 'thursday' => 'Th', 'friday' => 'Fr', 'saturday' => 'Sa', 'sunday' => 'Su'];
-$schema_hours = [];
-foreach ($s['opening_hours'] as $day => $hours) {
-    if (!$hours['closed']) {
-        $schema_hours[] = $day_codes[$day] . ' ' . $hours['open'] . '-' . $hours['close'];
-    }
-}
-$schema = [
-    '@context' => 'https://schema.org',
-    '@type' => 'BicycleStore',
-    'name' => $s['business_name'],
-    'description' => $s['hero_subtitle'],
-    'url' => $home,
-    'telephone' => $s['phone'],
-    'email' => $s['email'],
-    'address' => ['@type' => 'PostalAddress', 'streetAddress' => $s['address'], 'addressLocality' => 'København', 'addressCountry' => 'DK'],
-    'openingHours' => $schema_hours,
-];
-if ($s['gallery']) {
-    $schema['image'] = $s['gallery'][0];
-}
 $today = current_time('Y-m-d');
 ?><!doctype html>
 <html <?php language_attributes(); ?>>
@@ -60,9 +39,20 @@ $today = current_time('Y-m-d');
 <meta charset="<?php bloginfo('charset'); ?>">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0C0F0A">
+<script>
+/* Pick the colour theme before anything is drawn, so the page never flashes. */
+(function () {
+    var theme = null;
+    try { theme = localStorage.getItem('rb-theme'); } catch (e) {}
+    if (theme !== 'light' && theme !== 'dark') {
+        theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+    document.documentElement.setAttribute('data-rb-theme', theme);
+})();
+</script>
 <?php wp_head(); ?>
 <?php if ($view === 'home') : ?>
-<script type="application/ld+json"><?php echo wp_json_encode($schema, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE); ?></script>
+<script type="application/ld+json"><?php echo wp_json_encode($rb->seo_schema(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE); ?></script>
 <?php endif; ?>
 </head>
 <body class="rb-body">
@@ -74,12 +64,16 @@ $today = current_time('Y-m-d');
             <span class="rb-brand-mark" aria-hidden="true"></span><?php echo esc_html($s['business_name']); ?>
         </a>
         <nav class="rb-nav" aria-label="Main">
-            <a href="<?php echo esc_url($link('bikes')); ?>">Bikes</a>
+            <a href="<?php echo esc_url($link('bikes')); ?>">Bikes &amp; prices</a>
             <?php if ($s['reviews_shortcode'] || $s['reviews_url']) : ?><a href="<?php echo esc_url($link('reviews')); ?>">Reviews</a><?php endif; ?>
             <a href="<?php echo esc_url($link('faq')); ?>">FAQ</a>
             <a href="<?php echo esc_url($link('about')); ?>">About</a>
             <a href="<?php echo esc_url($link('contact')); ?>">Contact</a>
         </nav>
+        <button type="button" class="rb-theme-toggle" id="rb-theme-toggle" aria-label="Switch between light and dark theme" title="Light / dark">
+            <svg class="rb-icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+            <svg class="rb-icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        </button>
         <a class="rb-btn rb-btn-primary rb-btn-sm" href="<?php echo esc_url($link('book')); ?>">Book now</a>
     </div>
 </header>
@@ -221,30 +215,79 @@ $today = current_time('Y-m-d');
     </section>
     <?php endif; ?>
 
+    <?php
+    $catalogue = $bikes;
+    usort($catalogue, function ($a, $b) {
+        $pa = is_numeric($a['price_per_day']) ? (float) $a['price_per_day'] : INF;
+        $pb = is_numeric($b['price_per_day']) ? (float) $b['price_per_day'] : INF;
+        return $pa <=> $pb;
+    });
+    $cheapest = null;
+    foreach ($catalogue as $bike) {
+        if (is_numeric($bike['price_per_day'])) {
+            $cheapest = $bike['id'];
+            break;
+        }
+    }
+    ?>
     <section class="rb-section rb-wrap" id="bikes">
-        <p class="rb-eyebrow">Our bikes</p>
-        <h2>Pick your ride</h2>
-        <?php if ($bikes) : ?>
-            <div class="rb-bikes">
-                <?php foreach ($bikes as $bike) :
+        <span id="prices" class="rb-anchor" aria-hidden="true"></span>
+        <div class="rb-section-head">
+            <div>
+                <p class="rb-eyebrow">Bikes for rent in Copenhagen</p>
+                <h2>Bikes &amp; prices</h2>
+            </div>
+            <?php if (count($catalogue) > 1) : ?>
+                <div class="rb-catalogue-tools">
+                    <label class="rb-search">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                        <input type="search" id="rb-cat-search" placeholder="Search bikes" aria-label="Search bikes" autocomplete="off">
+                    </label>
+                    <div class="rb-seg" role="group" aria-label="Sort bikes">
+                        <button type="button" class="is-active" data-rb-sort="low" aria-pressed="true">Lowest price</button>
+                        <button type="button" data-rb-sort="high" aria-pressed="false">Highest price</button>
+                        <button type="button" data-rb-sort="name" aria-pressed="false">A–Z</button>
+                    </div>
+                </div>
+            <?php endif; ?>
+        </div>
+
+        <?php if ($catalogue) : ?>
+            <p class="rb-small rb-muted rb-cat-count" id="rb-cat-count" aria-live="polite"><?php echo esc_html(count($catalogue) . (count($catalogue) === 1 ? ' bike' : ' bikes')); ?> · price per bike per day · lock and lights included, no deposit</p>
+            <div class="rb-catalogue" id="rb-catalogue">
+                <?php foreach ($catalogue as $bike) :
                     $price = $rb->format_price($bike['price_per_day']); ?>
-                    <article class="rb-bike">
-                        <?php if ($bike['image']) : ?>
-                            <img src="<?php echo esc_url($bike['image']); ?>" alt="<?php echo esc_attr($bike['name']); ?>" loading="lazy" width="480" height="320">
-                        <?php endif; ?>
-                        <div class="rb-bike-body">
-                            <div class="rb-bike-head">
-                                <h3><?php echo esc_html($bike['name']); ?></h3>
-                                <?php if ($price) : ?>
-                                    <p class="rb-price"><?php echo esc_html($price); ?><small> / day</small></p>
-                                <?php endif; ?>
+                    <article class="rb-cat-card" data-price="<?php echo esc_attr(is_numeric($bike['price_per_day']) ? $bike['price_per_day'] : ''); ?>" data-name="<?php echo esc_attr(strtolower($bike['name'])); ?>" data-search="<?php echo esc_attr(strtolower($bike['name'] . ' ' . $bike['description'])); ?>">
+                        <div class="rb-cat-media">
+                            <?php if ($bike['image']) : ?>
+                                <img src="<?php echo esc_url($bike['image']); ?>" alt="<?php echo esc_attr($bike['name'] . ' for rent in Copenhagen'); ?>" loading="lazy" decoding="async" width="480" height="320">
+                            <?php else : ?>
+                                <svg viewBox="0 0 64 40" width="96" height="60" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="14" cy="27" r="10"/><circle cx="50" cy="27" r="10"/><path d="M14 27h13l-5-14M27 27l14-12M41 15l9 12M18 9h8M39 11h6"/></svg>
+                            <?php endif; ?>
+                            <?php if ($bike['id'] === $cheapest && count($catalogue) > 1) : ?>
+                                <span class="rb-cat-badge">Best price</span>
+                            <?php endif; ?>
+                        </div>
+                        <div class="rb-cat-body">
+                            <h3><?php echo esc_html($bike['name']); ?></h3>
+                            <?php if ($bike['description']) : ?>
+                                <p><?php echo esc_html(wp_trim_words($bike['description'], 22)); ?></p>
+                            <?php endif; ?>
+                            <div class="rb-cat-foot">
+                                <p class="rb-cat-price">
+                                    <?php if ($price) : ?>
+                                        <strong><?php echo esc_html($price); ?></strong><span>/ day</span>
+                                    <?php else : ?>
+                                        <span>Ask for price</span>
+                                    <?php endif; ?>
+                                </p>
+                                <a class="rb-btn rb-btn-primary rb-btn-sm" href="#book" data-rb-pick="<?php echo esc_attr($bike['name']); ?>">Book</a>
                             </div>
-                            <p><?php echo esc_html($bike['description']); ?></p>
-                            <a class="rb-btn rb-btn-ghost rb-btn-sm" href="#book" data-rb-pick="<?php echo esc_attr($bike['name']); ?>">Book this bike</a>
                         </div>
                     </article>
                 <?php endforeach; ?>
             </div>
+            <p class="rb-muted rb-cat-empty" id="rb-cat-empty" hidden>No bikes match your search. <button type="button" class="rb-link-btn" id="rb-cat-clear">Show all bikes</button></p>
         <?php else : ?>
             <p class="rb-muted">Message us on WhatsApp for current bikes and prices.</p>
         <?php endif; ?>
@@ -253,7 +296,15 @@ $today = current_time('Y-m-d');
     <section class="rb-section rb-wrap" id="book">
         <p class="rb-eyebrow">Online booking</p>
         <h2>Reserve your ride</h2>
-        <p class="rb-muted rb-section-lead">Send a request in under a minute. We confirm by email or phone.</p>
+        <p class="rb-muted rb-section-lead"><?php
+            if ($s['instant_booking'] && $rb->payments_ready()) {
+                echo 'Book in under a minute. Pay securely and your bikes are reserved straight away.';
+            } elseif ($s['instant_booking']) {
+                echo 'Book in under a minute. Your booking is confirmed straight away.';
+            } else {
+                echo 'Send a request in under a minute. We confirm by email or phone.';
+            }
+        ?></p>
 
         <div class="rb-book">
             <form class="rb-form" id="rb-form" novalidate>
@@ -323,9 +374,33 @@ $today = current_time('Y-m-d');
                 </fieldset>
                 </div>
 
+                <?php if ($s['instant_booking'] && $rb->payments_ready() && $s['allow_shop_payment']) : ?>
+                <fieldset>
+                    <legend>4. Payment</legend>
+                    <div class="rb-options">
+                        <label class="rb-option">
+                            <input type="radio" name="payment_choice" value="online" checked>
+                            <span class="rb-option-box"><strong>Pay now online</strong><span class="rb-left">Card, MobilePay, Apple Pay or Google Pay</span></span>
+                        </label>
+                        <label class="rb-option">
+                            <input type="radio" name="payment_choice" value="shop">
+                            <span class="rb-option-box"><strong>Pay in the shop</strong><span class="rb-left">Cash, card or MobilePay at pick-up</span></span>
+                        </label>
+                    </div>
+                </fieldset>
+                <?php endif; ?>
+
                 <p class="rb-error" id="rb-error" role="alert" hidden></p>
-                <button class="rb-btn rb-btn-primary rb-btn-block" type="submit" id="rb-submit">Send booking request</button>
-                <p class="rb-small rb-muted">By sending you accept our <a href="<?php echo esc_url(home_url('/privacy-policy/')); ?>">privacy policy</a>. <?php echo $rb->payments_ready() ? 'After we confirm, you get a link to pay online with card or MobilePay.' : 'You pay in the shop at pick-up.'; ?></p>
+                <button class="rb-btn rb-btn-primary rb-btn-block" type="submit" id="rb-submit"><?php echo esc_html($s['instant_booking'] ? ($rb->payments_ready() ? 'Continue to payment' : 'Book now') : 'Send booking request'); ?></button>
+                <p class="rb-small rb-muted">By booking you accept our <a href="<?php echo esc_url(home_url('/privacy-policy/')); ?>">privacy policy</a>. <?php
+                    if ($s['instant_booking'] && $rb->payments_ready()) {
+                        echo 'Secure payment by Stripe. Your booking is confirmed as soon as the payment goes through.';
+                    } elseif ($s['instant_booking']) {
+                        echo 'You pay in the shop at pick-up.';
+                    } else {
+                        echo $rb->payments_ready() ? 'After we confirm, you get a link to pay online with card or MobilePay.' : 'You pay in the shop at pick-up.';
+                    }
+                ?></p>
             </form>
 
             <aside class="rb-summary" aria-live="polite">
@@ -340,9 +415,9 @@ $today = current_time('Y-m-d');
             </aside>
 
             <div class="rb-done" id="rb-done" hidden tabindex="-1">
-                <p class="rb-eyebrow">Request sent</p>
-                <h3>Thank you, we got it.</h3>
-                <p>Your booking request <strong id="rb-done-ref"></strong> has been received. We will contact you shortly to confirm<?php echo $rb->payments_ready() ? ' and send you a link to pay online' : ''; ?>. A copy is on its way to your email.</p>
+                <p class="rb-eyebrow" id="rb-done-eyebrow">Request sent</p>
+                <h3 id="rb-done-title">Thank you, we got it.</h3>
+                <p id="rb-done-text">Your booking request has been received. We will contact you shortly to confirm. A copy is on its way to your email.</p>
                 <div class="rb-actions">
                     <a class="rb-btn rb-btn-primary" id="rb-done-wa" href="<?php echo esc_url($wa_url); ?>" target="_blank" rel="noopener">Also send on WhatsApp</a>
                     <button class="rb-btn rb-btn-ghost" type="button" id="rb-again">Make another booking</button>
@@ -373,7 +448,7 @@ $today = current_time('Y-m-d');
         <div class="rb-slider" id="rb-slider">
             <?php foreach ($s['gallery'] as $i => $image) : ?>
                 <figure class="rb-slide">
-                    <img src="<?php echo esc_url($image); ?>" alt="<?php echo esc_attr($s['business_name'] . ' photo ' . ($i + 1)); ?>" loading="lazy" width="480" height="600" draggable="false">
+                    <img src="<?php echo esc_url($image); ?>" alt="<?php echo esc_attr('Renting bikes in Copenhagen with ' . $s['business_name'] . ', photo ' . ($i + 1)); ?>" decoding="async" loading="lazy" width="480" height="600" draggable="false">
                 </figure>
             <?php endforeach; ?>
         </div>
