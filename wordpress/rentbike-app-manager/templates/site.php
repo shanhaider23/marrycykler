@@ -311,32 +311,37 @@ $today = current_time('Y-m-d');
                 <div class="rb-form-cols">
                 <div class="rb-form-col">
                 <fieldset>
-                    <legend>1. Bike</legend>
+                    <legend>1. Bikes</legend>
                     <?php if ($bikes) : ?>
-                        <div class="rb-options">
-                            <?php foreach ($bikes as $i => $bike) :
+                        <p class="rb-small rb-muted rb-pick-hint">Choose how many of each bike you need. You can mix types in one booking.</p>
+                        <div class="rb-bike-list">
+                            <?php foreach ($bikes as $bike) :
                                 $price = $rb->format_price($bike['price_per_day']); ?>
-                                <label class="rb-option">
-                                    <input type="radio" name="bike_type" value="<?php echo esc_attr($bike['name']); ?>" <?php checked($i, 0); ?>>
-                                    <span class="rb-option-box">
+                                <div class="rb-bike-row" data-rb-row="<?php echo esc_attr($bike['name']); ?>">
+                                    <div class="rb-bike-info">
                                         <strong><?php echo esc_html($bike['name']); ?></strong>
                                         <?php if ($price) : ?><span class="rb-accent"><?php echo esc_html($price); ?> / day</span><?php endif; ?>
                                         <span class="rb-left" data-rb-left="<?php echo esc_attr($bike['name']); ?>"></span>
-                                    </span>
-                                </label>
+                                    </div>
+                                    <div class="rb-stepper">
+                                        <button type="button" data-rb-step="-1" aria-label="<?php echo esc_attr('One fewer ' . $bike['name']); ?>">−</button>
+                                        <input type="number" data-rb-item="<?php echo esc_attr($bike['name']); ?>" value="0" min="0" max="50" inputmode="numeric" aria-label="<?php echo esc_attr('Number of ' . $bike['name']); ?>">
+                                        <button type="button" data-rb-step="1" aria-label="<?php echo esc_attr('One more ' . $bike['name']); ?>">+</button>
+                                    </div>
+                                </div>
                             <?php endforeach; ?>
                         </div>
                     <?php else : ?>
                         <input type="text" name="bike_type" placeholder="Which bike would you like?" required>
-                    <?php endif; ?>
-                    <div class="rb-stepper-row">
-                        <span>Number of bikes</span>
-                        <div class="rb-stepper">
-                            <button type="button" data-rb-step="-1" aria-label="Fewer bikes">−</button>
-                            <input type="number" name="quantity" value="1" min="1" max="50" inputmode="numeric" aria-label="Number of bikes">
-                            <button type="button" data-rb-step="1" aria-label="More bikes">+</button>
+                        <div class="rb-stepper-row">
+                            <span>Number of bikes</span>
+                            <div class="rb-stepper">
+                                <button type="button" data-rb-step="-1" aria-label="Fewer bikes">−</button>
+                                <input type="number" name="quantity" value="1" min="1" max="50" inputmode="numeric" aria-label="Number of bikes">
+                                <button type="button" data-rb-step="1" aria-label="More bikes">+</button>
+                            </div>
                         </div>
-                    </div>
+                    <?php endif; ?>
                 </fieldset>
 
                 <fieldset>
@@ -405,9 +410,9 @@ $today = current_time('Y-m-d');
 
             <aside class="rb-summary" aria-live="polite">
                 <p class="rb-eyebrow">Booking summary</p>
+                <ul class="rb-sum-items" id="rb-sum-items"><li class="rb-muted">No bikes chosen yet</li></ul>
                 <dl>
-                    <div><dt>Bike</dt><dd id="rb-sum-bike">—</dd></div>
-                    <div><dt>Quantity</dt><dd id="rb-sum-qty">1</dd></div>
+                    <div><dt>Bikes</dt><dd id="rb-sum-qty">0</dd></div>
                     <div><dt>Duration</dt><dd id="rb-sum-days">1 day</dd></div>
                 </dl>
                 <div class="rb-total"><span>Estimated total</span><strong id="rb-sum-total">—</strong></div>

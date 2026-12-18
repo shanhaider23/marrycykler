@@ -41,13 +41,13 @@ export default function BookScreen() {
     const { colors: C } = useTheme();
     const styles = useMemo(() => makeStyles(C), [C]);
     const router = useRouter();
-    const params = useLocalSearchParams<{ bike?: string; days?: string }>();
+    const params = useLocalSearchParams<{ bike?: string; days?: string; t?: string }>();
     const { settings } = useSettings();
     const { bikes, loading: bikesLoading } = useBikes();
     const currency = settings?.currency ?? '€';
 
-    const [bikeType, setBikeType] = useState('');
-    const [quantity, setQuantity] = useState(1);
+    // How many of each bike: { 'City Bike': 2, 'E-Cargo Bike': 1 }. Several types can be booked together.
+    const [counts, setCounts] = useState<Record<string, number>>({});
     const [startDate, setStartDate] = useState(startOfToday);
     const [endDate, setEndDate] = useState(startOfToday);
     const [name, setName] = useState('');
@@ -77,15 +77,13 @@ export default function BookScreen() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [params.days]);
 
-    // Preselect the bike chosen on the Bikes tab, otherwise the first one.
+    // "Book" on the Bikes tab adds that bike (at least 1) and keeps the bikes already chosen.
     useEffect(() => {
-        if (params.bike && bikes.some((bike) => bike.name === params.bike)) {
-            setBikeType(params.bike);
-        } else if (!bikeType && bikes.length) {
-            setBikeType(bikes[0].name);
+        const wanted = params.bike;
+        if (wanted && bikes.some((bike) => bike.name === wanted)) {
+            setCounts((c) => ({ ...c, [wanted]: Math.max(1, c[wanted] ?? 0) }));
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [params.bike, bikes]);
+    }, [params.bike, params.t, bikes]);
 
     // Bikes left for the chosen dates (needs website plugin 2.0 or newer).
     const startIso = toIsoDate(startDate);
@@ -109,11 +107,30 @@ export default function BookScreen() {
         };
     }, [startIso, endIso]);
 
-    const selectedBike = useMemo(() => bikes.find((bike) => bike.name === bikeType), [bikes, bikeType]);
     const days = daysBetween(startDate, endDate);
-    const price = selectedBike ? parseFloat(selectedBike.price_per_day) : NaN;
-    const total = Number.isFinite(price) ? formatPrice(price * quantity * days, currency) : '';
-    const left = available[bikeType];
+    const items = useMemo(
+        () =>
+            bikes
+                .filter((bike) => (counts[bike.name] ?? 0) > 0)
+                .map((bike) => {
+                    const price = parseFloat(bike.price_per_day);
+                    const quantity = counts[bike.name];
+                    return { bike_type: bike.name, quantity, amount: Number.isFinite(price) ? price * quantity * days : NaN };
+                }),
+        [bikes, counts, days]
+    );
+    const bikeCount = items.reduce((sum, item) => sum + item.quantity, 0);
+    const priced = items.length > 0 && items.every((item) => Number.isFinite(item.amount));
+    const total = priced ? formatPrice(items.reduce((sum, item) => sum + item.amount, 0), currency) : '';
+    const bikesLabel = items.map((item) => `${item.quantity} × ${item.bike_type}`).join(', ');
+
+    function step(bikeName: string, delta: number) {
+        setError('');
+        setCounts((c) => {
+            const next = Math.min(50, Math.max(0, (c[bikeName] ?? 0) + delta));
+            return { ...c, [bikeName]: next };
+        });
+    }
 
     function changeStart(date: Date) {
         const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -127,8 +144,10 @@ export default function BookScreen() {
             name: name.trim(),
             email: email.trim(),
             phone: phone.trim(),
-            bike_type: bikeType,
-            quantity,
+            items: items.map(({ bike_type, quantity }) => ({ bike_type, quantity })),
+            // Older website plugins read only these two.
+            bike_type: items[0]?.bike_type ?? '',
+            quantity: items[0]?.quantity ?? 0,
             start_date: startIso,
             end_date: endIso,
             notes: notes.trim(),
@@ -136,15 +155,19 @@ export default function BookScreen() {
             payment_choice: canChooseShop && payChoice === 'shop' ? ('shop' as const) : ('online' as const),
         };
 
-        if (!payload.bike_type) return setError('Please choose a bike.');
+        if (!items.length) return setError('Please choose at least one bike: tap + next to the bike you want.');
+        if (bikeCount > 50) return setError('For more than 50 bikes please message us on WhatsApp.');
         if (!payload.name) return setError('Please add your full name.');
         if (!EMAIL.test(payload.email)) return setError('Please add a valid email address so we can confirm your booking.');
-        if (typeof left === 'number' && quantity > left) {
-            return setError(
-                left > 0
-                    ? `Only ${left} × ${bikeType} left for these dates.`
-                    : `${bikeType} is fully booked for these dates. Try other dates or message us on WhatsApp.`
-            );
+        for (const item of items) {
+            const left = available[item.bike_type];
+            if (typeof left === 'number' && item.quantity > left) {
+                return setError(
+                    left > 0
+                        ? `Only ${left} × ${item.bike_type} left for these dates.`
+                        : `${item.bike_type} is fully booked for these dates. Try other dates or message us on WhatsApp.`
+                );
+            }
         }
 
         try {
@@ -162,8 +185,8 @@ export default function BookScreen() {
                     status: result.status ?? 'new',
                     total: result.total ?? '',
                     payUrl: result.pay_url ?? '',
-                    bike: bikeType,
-                    quantity: String(quantity),
+                    bikes: bikesLabel,
+                    quantity: String(bikeCount),
                     start: startIso,
                     end: endIso,
                     name: payload.name,
@@ -199,52 +222,60 @@ export default function BookScreen() {
                     </Text>
                 </View>
 
-                {/* ── 1. Bike ── */}
+                {/* ── 1. Bikes ── */}
                 <View style={styles.panel}>
-                    <Text style={styles.panelTitle}>1. Bike</Text>
+                    <Text style={styles.panelTitle}>1. Bikes</Text>
                     {bikesLoading ? (
                         <ActivityIndicator color={C.accent} />
                     ) : bikes.length === 0 ? (
                         <Text style={styles.muted}>No bikes loaded. Message us on WhatsApp for availability.</Text>
                     ) : (
-                        <View style={styles.options}>
-                            {bikes.map((bike) => {
-                                const active = bike.name === bikeType;
-                                const bikeLeft = available[bike.name];
-                                const priceText = formatPrice(bike.price_per_day, currency);
-                                return (
-                                    <Pressable
-                                        key={bike.id}
-                                        style={[styles.option, active && styles.optionActive]}
-                                        onPress={() => setBikeType(bike.name)}
-                                        accessibilityRole="radio"
-                                        accessibilityState={{ selected: active }}
-                                    >
-                                        <Text style={styles.optionName}>{bike.name}</Text>
-                                        {!!priceText && <Text style={styles.optionPrice}>{priceText} / day</Text>}
-                                        {typeof bikeLeft === 'number' && (
-                                            <Text style={[styles.optionLeft, bikeLeft === 0 && styles.optionOut]}>
-                                                {bikeLeft > 0 ? `${bikeLeft} available for your dates` : 'Fully booked for your dates'}
-                                            </Text>
-                                        )}
-                                    </Pressable>
-                                );
-                            })}
-                        </View>
+                        <>
+                            <Text style={styles.hint}>Choose how many of each bike you need. You can mix types in one booking.</Text>
+                            <View style={styles.options}>
+                                {bikes.map((bike) => {
+                                    const count = counts[bike.name] ?? 0;
+                                    const bikeLeft = available[bike.name];
+                                    const priceText = formatPrice(bike.price_per_day, currency);
+                                    const full = count >= 50 || (typeof bikeLeft === 'number' && count >= bikeLeft);
+                                    return (
+                                        <View key={bike.id} style={[styles.option, styles.bikeRow, count > 0 && styles.optionActive]}>
+                                            <View style={styles.bikeInfo}>
+                                                <Text style={styles.optionName}>{bike.name}</Text>
+                                                {!!priceText && <Text style={styles.optionPrice}>{priceText} / day</Text>}
+                                                {typeof bikeLeft === 'number' && (
+                                                    <Text style={[styles.optionLeft, bikeLeft === 0 && styles.optionOut]}>
+                                                        {bikeLeft > 0 ? `${bikeLeft} available for your dates` : 'Fully booked for your dates'}
+                                                    </Text>
+                                                )}
+                                            </View>
+                                            <View style={styles.stepper}>
+                                                <Pressable
+                                                    style={[styles.stepBtn, count === 0 && styles.stepBtnOff]}
+                                                    onPress={() => step(bike.name, -1)}
+                                                    disabled={count === 0}
+                                                    accessibilityLabel={`One fewer ${bike.name}`}
+                                                    hitSlop={4}
+                                                >
+                                                    <Text style={styles.stepBtnText}>−</Text>
+                                                </Pressable>
+                                                <Text style={styles.stepValue} accessibilityLabel={`${count} ${bike.name}`}>{count}</Text>
+                                                <Pressable
+                                                    style={[styles.stepBtn, full && styles.stepBtnOff]}
+                                                    onPress={() => step(bike.name, 1)}
+                                                    disabled={full}
+                                                    accessibilityLabel={`One more ${bike.name}`}
+                                                    hitSlop={4}
+                                                >
+                                                    <Text style={styles.stepBtnText}>+</Text>
+                                                </Pressable>
+                                            </View>
+                                        </View>
+                                    );
+                                })}
+                            </View>
+                        </>
                     )}
-
-                    <View style={styles.stepperRow}>
-                        <Text style={styles.muted}>Number of bikes</Text>
-                        <View style={styles.stepper}>
-                            <Pressable style={styles.stepBtn} onPress={() => setQuantity((q) => Math.max(1, q - 1))} accessibilityLabel="Fewer bikes">
-                                <Text style={styles.stepBtnText}>−</Text>
-                            </Pressable>
-                            <Text style={styles.stepValue}>{quantity}</Text>
-                            <Pressable style={styles.stepBtn} onPress={() => setQuantity((q) => Math.min(50, q + 1))} accessibilityLabel="More bikes">
-                                <Text style={styles.stepBtnText}>+</Text>
-                            </Pressable>
-                        </View>
-                    </View>
                 </View>
 
                 {/* ── 2. Dates ── */}
@@ -301,13 +332,23 @@ export default function BookScreen() {
                         <View style={styles.eyebrowLine} />
                         <Text style={styles.eyebrow}>Booking summary</Text>
                     </View>
+                    {items.length === 0 ? (
+                        <Text style={styles.summaryKey}>No bikes chosen yet</Text>
+                    ) : (
+                        <View style={styles.itemList}>
+                            {items.map((item) => (
+                                <View key={item.bike_type} style={styles.summaryRow}>
+                                    <Text style={[styles.summaryValue, styles.itemName]}>
+                                        {item.quantity} × {item.bike_type}
+                                    </Text>
+                                    {Number.isFinite(item.amount) && <Text style={styles.summaryKey}>{formatPrice(item.amount, currency)}</Text>}
+                                </View>
+                            ))}
+                        </View>
+                    )}
                     <View style={styles.summaryRow}>
-                        <Text style={styles.summaryKey}>Bike</Text>
-                        <Text style={styles.summaryValue}>{bikeType || '—'}</Text>
-                    </View>
-                    <View style={styles.summaryRow}>
-                        <Text style={styles.summaryKey}>Quantity</Text>
-                        <Text style={styles.summaryValue}>{quantity}</Text>
+                        <Text style={styles.summaryKey}>Bikes</Text>
+                        <Text style={styles.summaryValue}>{bikeCount}</Text>
                     </View>
                     <View style={styles.summaryRow}>
                         <Text style={styles.summaryKey}>Duration</Text>
@@ -483,18 +524,42 @@ const makeStyles = (C: Palette) =>
     optionOut: {
         color: C.red,
     },
-
-    // ── Stepper
-    stepperRow: {
+    hint: {
+        color: C.muted,
+        fontSize: 13,
+        lineHeight: 19,
+        marginTop: -4,
+    },
+    bikeRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        marginTop: 4,
+        gap: 10,
+        paddingVertical: 12,
+        paddingRight: 12,
     },
+    bikeInfo: {
+        flex: 1,
+        gap: 2,
+    },
+    stepBtnOff: {
+        opacity: 0.35,
+    },
+    itemList: {
+        gap: 8,
+        paddingBottom: 10,
+        borderBottomWidth: 1,
+        borderBottomColor: C.borderGlow,
+    },
+    itemName: {
+        flexShrink: 1,
+    },
+
+    // ── Stepper
     stepper: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 14,
+        gap: 8,
     },
     stepBtn: {
         width: 44,

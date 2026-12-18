@@ -244,7 +244,8 @@
     var done = $('rb-done');
     var errorBox = $('rb-error');
     var submit = $('rb-submit');
-    var qty = form.elements.quantity;
+    var qty = form.elements.quantity; // only when no bikes are set up (free text)
+    var itemInputs = form.querySelectorAll('[data-rb-item]');
     var start = form.elements.start_date;
     var end = form.elements.end_date;
     var available = {}; // bike name -> bikes left for the chosen dates (null = no limit)
@@ -265,9 +266,32 @@
         return 'Continue to payment' + (total && total !== '—' ? ' · ' + total : '');
     }
 
-    function bikeName() {
-        var field = form.elements.bike_type;
-        return field ? String(field.value || '').trim() : '';
+    function clampInput(input) {
+        var min = input.hasAttribute('data-rb-item') ? 0 : 1;
+        var n = parseInt(input.value, 10);
+        if (isNaN(n) || n < min) n = min;
+        if (n > 50) n = 50;
+        if (String(input.value) !== String(n) && document.activeElement !== input) input.value = n;
+        return n;
+    }
+
+    // The chosen bikes: [{bike_type, quantity}], several types allowed.
+    function items() {
+        if (!itemInputs.length) {
+            var field = form.elements.bike_type;
+            var name = field ? String(field.value || '').trim() : '';
+            return name && qty ? [{ bike_type: name, quantity: clampInput(qty) }] : [];
+        }
+        var list = [];
+        for (var i = 0; i < itemInputs.length; i++) {
+            var n = clampInput(itemInputs[i]);
+            if (n > 0) list.push({ bike_type: itemInputs[i].getAttribute('data-rb-item'), quantity: n });
+        }
+        return list;
+    }
+
+    function itemsText(list) {
+        return list.map(function (it) { return it.quantity + ' x ' + it.bike_type; }).join(', ');
     }
 
     function bikeInfo(name) {
@@ -286,25 +310,50 @@
         return /^[^\w\s]+$/.test(cur) ? cur + text : text + ' ' + cur;
     }
 
-    function clampQty() {
-        var n = parseInt(qty.value, 10);
-        if (!n || n < 1) n = 1;
-        if (n > 50) n = 50;
-        qty.value = n;
-        return n;
-    }
-
     function update() {
-        var name = bikeName();
-        var bike = bikeInfo(name);
-        var n = clampQty();
+        var list = items();
         var d = days();
-        var price = bike ? parseFloat(bike.price) : NaN;
+        var total = 0;
+        var priced = true;
+        var count = 0;
+        var box = $('rb-sum-items');
+        box.textContent = '';
+        list.forEach(function (it) {
+            var bike = bikeInfo(it.bike_type);
+            var price = bike ? parseFloat(bike.price) : NaN;
+            var li = document.createElement('li');
+            var label = document.createElement('span');
+            var amount = document.createElement('span');
+            label.textContent = it.quantity + ' × ' + it.bike_type;
+            if (isNaN(price)) {
+                priced = false;
+            } else if (d) {
+                amount.textContent = money(price * it.quantity * d);
+                total += price * it.quantity * d;
+            }
+            li.appendChild(label);
+            li.appendChild(amount);
+            box.appendChild(li);
+            count += it.quantity;
+        });
+        if (!list.length) {
+            var empty = document.createElement('li');
+            empty.className = 'rb-muted';
+            empty.textContent = 'No bikes chosen yet';
+            box.appendChild(empty);
+        }
+        for (var i = 0; i < itemInputs.length; i++) {
+            var row = itemInputs[i].closest('.rb-bike-row');
+            var n = parseInt(itemInputs[i].value, 10) || 0;
+            var left = available[itemInputs[i].getAttribute('data-rb-item')];
+            if (row) row.classList.toggle('is-on', n > 0);
+            var plus = itemInputs[i].parentNode.querySelector('[data-rb-step="1"]');
+            if (plus) plus.disabled = n >= 50 || (typeof left === 'number' && n >= left);
+        }
 
-        $('rb-sum-bike').textContent = name || '—';
-        $('rb-sum-qty').textContent = n;
+        $('rb-sum-qty').textContent = count;
         $('rb-sum-days').textContent = d ? d + (d === 1 ? ' day' : ' days') : '—';
-        $('rb-sum-total').textContent = d && !isNaN(price) ? money(price * n * d) : '—';
+        $('rb-sum-total').textContent = d && list.length && priced ? money(total) : '—';
         if (!submit.disabled) submit.textContent = submitLabel();
     }
 
@@ -316,6 +365,7 @@
             nodes[i].textContent = !known ? '' : left > 0 ? left + ' available for your dates' : 'Fully booked for your dates';
             nodes[i].classList.toggle('is-out', known && left === 0);
         }
+        update();
     }
 
     var availabilityTimer;
@@ -343,16 +393,21 @@
     }
 
     function validate(payload) {
-        if (!payload.bike_type) return 'Please choose a bike.';
+        if (!payload.items.length) return itemInputs.length ? 'Please choose at least one bike: tap + next to the bike you want.' : 'Please choose a bike.';
+        var count = payload.items.reduce(function (sum, it) { return sum + it.quantity; }, 0);
+        if (count > 50) return 'For more than 50 bikes please message us on WhatsApp.';
         if (!payload.start_date || !payload.end_date) return 'Please choose your pick-up and return day.';
         if (payload.end_date < payload.start_date) return 'The return day cannot be before the pick-up day.';
         if (!payload.name) return 'Please add your full name.';
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)) return 'Please add a valid email address so we can confirm your booking.';
-        var left = available[payload.bike_type];
-        if (typeof left === 'number' && payload.quantity > left) {
-            return left > 0
-                ? 'Only ' + left + ' × ' + payload.bike_type + ' left for these dates.'
-                : payload.bike_type + ' is fully booked for these dates. Try other dates or message us on WhatsApp.';
+        for (var i = 0; i < payload.items.length; i++) {
+            var it = payload.items[i];
+            var left = available[it.bike_type];
+            if (typeof left === 'number' && it.quantity > left) {
+                return left > 0
+                    ? 'Only ' + left + ' × ' + it.bike_type + ' left for these dates.'
+                    : it.bike_type + ' is fully booked for these dates. Try other dates or message us on WhatsApp.';
+            }
         }
         return '';
     }
@@ -362,7 +417,7 @@
             'Hello, I sent booking request #' + ref + ' on your website.',
             '',
             'Name: ' + p.name,
-            'Bike: ' + p.quantity + ' x ' + p.bike_type,
+            'Bikes: ' + itemsText(p.items),
             'From: ' + p.start_date,
             'To: ' + p.end_date,
             'Notes: ' + (p.notes || '-')
@@ -377,8 +432,7 @@
             name: form.elements.name.value.trim(),
             email: form.elements.email.value.trim(),
             phone: form.elements.phone.value.trim(),
-            bike_type: bikeName(),
-            quantity: clampQty(),
+            items: items(),
             start_date: start.value,
             end_date: end.value,
             notes: form.elements.notes.value.trim(),
@@ -470,9 +524,15 @@
     var steps = form.querySelectorAll('[data-rb-step]');
     for (var i = 0; i < steps.length; i++) {
         steps[i].addEventListener('click', function () {
-            qty.value = (parseInt(qty.value, 10) || 1) + parseInt(this.getAttribute('data-rb-step'), 10);
+            var input = this.parentNode.querySelector('input');
+            input.value = (parseInt(input.value, 10) || 0) + parseInt(this.getAttribute('data-rb-step'), 10);
+            clampInput(input);
+            errorBox.hidden = true;
             update();
         });
+    }
+    for (var m = 0; m < itemInputs.length; m++) {
+        itemInputs[m].addEventListener('blur', function () { clampInput(this); update(); });
     }
 
     // "Book this bike" buttons on the bike cards preselect the bike in the form.
@@ -488,9 +548,11 @@
                 end.value = d.toISOString().slice(0, 10);
                 end.dispatchEvent(new Event('change'));
             }
-            var radios = form.querySelectorAll('input[name="bike_type"]');
-            for (var k = 0; k < radios.length; k++) {
-                if (radios[k].value === name) radios[k].checked = true;
+            // Adds the bike (at least 1) and keeps any other bikes already chosen.
+            for (var k = 0; k < itemInputs.length; k++) {
+                if (itemInputs[k].getAttribute('data-rb-item') === name && !(parseInt(itemInputs[k].value, 10) > 0)) {
+                    itemInputs[k].value = 1;
+                }
             }
             update();
         });

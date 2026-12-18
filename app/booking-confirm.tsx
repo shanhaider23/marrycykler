@@ -18,6 +18,7 @@ type Params = {
     total?: string;
     payUrl?: string;
     bike?: string;
+    bikes?: string;
     quantity?: string;
     start?: string;
     end?: string;
@@ -97,11 +98,14 @@ export default function BookingConfirmScreen() {
         text = `Booking #${p.id} was cancelled. Questions? WhatsApp or call us.`;
     }
 
+    // "2 × City Bike, 1 × E-Cargo Bike" (older versions sent one bike + quantity).
+    const bikes = p.bikes || (p.bike ? `${p.quantity ?? '1'} × ${p.bike}` : '');
+
     const whatsappText = [
         `Hello, about my booking #${p.id ?? ''} in your app.`,
         '',
         `Name: ${p.name ?? ''}`,
-        `Bike: ${p.quantity ?? '1'} x ${p.bike ?? ''}`,
+        `Bikes: ${bikes.replace(/ × /g, ' x ')}`,
         `From: ${p.start ?? ''}`,
         `To: ${p.end ?? ''}`,
         `Notes: ${p.notes || '-'}`,
@@ -125,10 +129,10 @@ export default function BookingConfirmScreen() {
                     <Text style={styles.title}>{title}</Text>
                     <Text style={styles.text}>{text}</Text>
 
-                    {!!p.bike && (
+                    {!!bikes && (
                         <View style={styles.summary}>
                             <Row label="Booking" value={`#${p.id}`} styles={styles} />
-                            <Row label="Bike" value={`${p.quantity ?? '1'} × ${p.bike}`} styles={styles} />
+                            <Row label="Bikes" value={bikes} styles={styles} />
                             <Row label="From" value={p.start ?? ''} styles={styles} />
                             <Row label="To" value={p.end ?? ''} styles={styles} />
                             {!!amount && <Row label={paid ? 'Paid' : 'Total'} value={amount} styles={styles} />}
@@ -257,6 +261,8 @@ const makeStyles = (C: Palette) =>
             color: C.white,
             fontSize: 14,
             fontWeight: '600',
+            flexShrink: 1,
+            textAlign: 'right',
         },
         waiting: {
             flexDirection: 'row',

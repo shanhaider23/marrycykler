@@ -89,6 +89,8 @@ export type BookingPayload = {
   name: string;
   email: string;
   phone?: string;
+  /** Several bike types in one booking (website plugin 3.3+). */
+  items?: { bike_type: string; quantity: number }[];
   bike_type: string;
   quantity: number;
   start_date: string;

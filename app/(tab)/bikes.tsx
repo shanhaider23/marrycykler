@@ -169,7 +169,7 @@ export default function BikesScreen() {
                                     </Text>
                                     <Pressable
                                         style={styles.bookBtn}
-                                        onPress={() => router.push({ pathname: '/(tab)/book', params: { bike: bike.name } })}
+                                        onPress={() => router.push({ pathname: '/(tab)/book', params: { bike: bike.name, t: String(Date.now()) } })}
                                         accessibilityLabel={`Book ${bike.name}`}
                                     >
                                         <Text style={styles.bookText}>Book</Text>

@@ -816,7 +816,7 @@ class RentBike_App_Manager {
                     &nbsp; <a href="<?php echo esc_url('https://wa.me/' . $phone_digits); ?>" target="_blank" rel="noopener">WhatsApp</a>
                 <?php endif; ?>
             </td></tr>
-            <tr><th>Bike</th><td><?php echo esc_html($get('quantity') . ' × ' . $get('bike_type')); ?></td></tr>
+            <tr><th>Bikes</th><td><?php echo esc_html($this->items_label($this->booking_items($post->ID))); ?></td></tr>
             <tr><th>Dates</th><td><?php echo esc_html($get('start_date') . ' → ' . $get('end_date')); ?></td></tr>
             <?php if ($get('total') !== '') : ?>
                 <tr><th>Estimated total</th><td><?php echo esc_html($s['currency'] . ' ' . $get('total')); ?></td></tr>
@@ -888,7 +888,33 @@ class RentBike_App_Manager {
         foreach (['name', 'email', 'phone', 'bike_type', 'quantity', 'start_date', 'end_date', 'total'] as $key) {
             $fields[$key] = (string) get_post_meta($booking_id, $key, true);
         }
+        $fields['bikes'] = $this->items_label($this->booking_items($booking_id));
         return $fields;
+    }
+
+    /**
+     * The bikes in a booking: [['name' => 'City Bike', 'quantity' => 2, 'price' => '15'], ...].
+     * Bookings made before version 3.3 hold one bike type in bike_type + quantity.
+     */
+    public function booking_items($booking_id) {
+        $items = get_post_meta($booking_id, 'items', true);
+        if (is_array($items) && $items) {
+            return $items;
+        }
+        $name = (string) get_post_meta($booking_id, 'bike_type', true);
+        if ($name === '') {
+            return [];
+        }
+        return [['name' => $name, 'quantity' => max(1, (int) get_post_meta($booking_id, 'quantity', true)), 'price' => '']];
+    }
+
+    /** "1 x City Bike, 2 x E-Cargo Bike" (or "1x City Bike, ..." with $sep = 'x '). */
+    public function items_label($items, $sep = ' x ') {
+        $parts = [];
+        foreach ((array) $items as $item) {
+            $parts[] = (int) $item['quantity'] . $sep . $item['name'];
+        }
+        return implode(', ', $parts);
     }
 
     private function log_message($booking_id, $what, $ok, $info) {
@@ -912,7 +938,7 @@ class RentBike_App_Manager {
             if ($status === 'confirmed') {
                 $subject = 'Your booking #' . $booking_id . ' is confirmed - ' . $s['business_name'];
                 $body = "Hi {$f['name']},\n\nGood news: your booking #{$booking_id} is confirmed.\n\n";
-                $body .= "Bike: {$f['quantity']} x {$f['bike_type']}\nFrom: {$f['start_date']}\nTo: {$f['end_date']}\n";
+                $body .= "Bikes: {$f['bikes']}\nFrom: {$f['start_date']}\nTo: {$f['end_date']}\n";
                 if ($this->can_pay_online($booking_id)) {
                     $body .= "\nTotal: " . $this->format_price($f['total']) . "\n\nPay online now (card, MobilePay, Apple Pay or Google Pay):\n" . $this->pay_url($booking_id) . "\n";
                     $body .= "Prefer cash? Open the same link and tap \"Pay in the shop instead\", or just pay when you pick up the bikes.\n";
@@ -949,7 +975,7 @@ class RentBike_App_Manager {
         $money = $this->format_price($paid ? get_post_meta($booking_id, 'paid_amount', true) : $f['total']);
         $pay_line = $paid ? "Paid: {$money} (thank you!)" : ($money ? "To pay in the shop at pick-up: {$money} (cash, card or MobilePay)" : 'You pay in the shop at pick-up.');
 
-        $details = "Bike: {$f['quantity']} x {$f['bike_type']}\nFrom: {$f['start_date']}\nTo: {$f['end_date']} ({$days} " . ($days === 1 ? 'day' : 'days') . ")\n";
+        $details = "Bikes: {$f['bikes']}\nFrom: {$f['start_date']}\nTo: {$f['end_date']} ({$days} " . ($days === 1 ? 'day' : 'days') . ")\n";
 
         if ($f['email']) {
             $body = "Hi {$f['name']},\n\nYour booking #{$booking_id} is confirmed.\n\n{$details}{$pay_line}\n\n";
@@ -964,7 +990,7 @@ class RentBike_App_Manager {
         $owner .= 'Open in WordPress: ' . admin_url('post.php?post=' . $booking_id . '&action=edit') . "\n";
         wp_mail(
             $s['booking_email'],
-            'New booking #' . $booking_id . ': ' . $f['quantity'] . ' x ' . $f['bike_type'] . ', ' . $this->sms_dates($f['start_date'], $f['end_date']) . ($paid ? ' (paid ' . $money . ')' : ' (pay in shop)'),
+            'New booking #' . $booking_id . ': ' . $f['bikes'] . ', ' . $this->sms_dates($f['start_date'], $f['end_date']) . ($paid ? ' (paid ' . $money . ')' : ' (pay in shop)'),
             $owner,
             $f['email'] ? ['Reply-To: ' . $f['name'] . ' <' . $f['email'] . '>'] : []
         );
@@ -1027,6 +1053,10 @@ class RentBike_App_Manager {
             'paid' => $this->is_paid($id),
             'paid_amount' => (string) get_post_meta($id, 'paid_amount', true),
             'total' => $f['total'],
+            'bikes' => $f['bikes'],
+            'items' => array_map(function ($item) {
+                return ['bike_type' => $item['name'], 'quantity' => (int) $item['quantity']];
+            }, $this->booking_items($id)),
             'payment_choice' => (string) get_post_meta($id, 'payment_choice', true),
             'expired' => (bool) get_post_meta($id, 'hold_expired', true),
             'pay_url' => $this->can_pay_online($id) ? $this->pay_url($id) : '',
@@ -1064,6 +1094,7 @@ class RentBike_App_Manager {
             'id' => (string) $booking_id,
             'bike' => $f['bike_type'],
             'quantity' => $f['quantity'],
+            'bikes' => $this->items_label($this->booking_items($booking_id), 'x '),
             'start' => $f['start_date'],
             'end' => $f['end_date'],
             'amount' => $this->format_price($f['total']),
@@ -1088,13 +1119,17 @@ class RentBike_App_Manager {
             : gmdate('j M', $a) . '-' . gmdate('j M', $b);
     }
 
-    /** Fills in {name}, {id}, {bike}, {quantity}, {dates}, {start}, {end}, {shop}, {phone}, {address}, {street}. */
+    /** Fills in {name}, {id}, {bikes}, {bike}, {quantity}, {dates}, {start}, {end}, {shop}, {phone}, {address}, {street}. */
     public function sms_text($template, $booking) {
         $s = $this->get_settings();
         // First name only keeps the message short.
         $first = trim(strtok((string) $booking['name'], ' ') ?: (string) $booking['name']);
-        return trim(strtr((string) $template, [
+        $bikes = $booking['bikes'] ?? ((int) $booking['quantity'] . 'x ' . $booking['bike']);
+        // "{quantity}x {bike}" in older templates becomes the full list, so bookings with several bike types read right.
+        $template = preg_replace('/\{quantity\}\s*(?:x|×)\s*\{bike\}/u', '{bikes}', (string) $template);
+        return trim(strtr($template, [
             '{name}' => $first,
+            '{bikes}' => $bikes,
             '{id}' => $booking['id'],
             '{bike}' => $booking['bike'],
             '{quantity}' => $booking['quantity'],
@@ -1282,7 +1317,7 @@ class RentBike_App_Manager {
             return (string) get_post_meta($post_id, $key, true);
         };
         if ($column === 'rb_bike') {
-            echo esc_html($get('quantity') . ' × ' . $get('bike_type'));
+            echo esc_html($this->items_label($this->booking_items($post_id)));
         } elseif ($column === 'rb_dates') {
             echo esc_html($get('start_date') . ' → ' . $get('end_date'));
         } elseif ($column === 'rb_contact') {
@@ -1360,7 +1395,6 @@ class RentBike_App_Manager {
             'posts_per_page' => -1,
             'fields' => 'ids',
             'meta_query' => [
-                ['key' => 'bike_type', 'value' => $bike_type],
                 ['key' => 'start_date', 'value' => $end, 'compare' => '<='],
                 ['key' => 'end_date', 'value' => $start, 'compare' => '>='],
             ],
@@ -1375,7 +1409,11 @@ class RentBike_App_Manager {
             if ($status === 'pending' && (int) get_post_meta($id, 'hold_until', true) < time()) {
                 continue;
             }
-            $total += max(1, (int) get_post_meta($id, 'quantity', true));
+            foreach ($this->booking_items($id) as $item) {
+                if (strcasecmp((string) $item['name'], (string) $bike_type) === 0) {
+                    $total += max(1, (int) $item['quantity']);
+                }
+            }
         }
         return $total;
     }
@@ -1425,14 +1463,35 @@ class RentBike_App_Manager {
         $name = sanitize_text_field($data['name'] ?? '');
         $email = sanitize_email($data['email'] ?? '');
         $phone = sanitize_text_field($data['phone'] ?? '');
-        $bike_type = sanitize_text_field($data['bike_type'] ?? '');
-        $quantity = (int) ($data['quantity'] ?? 1);
+        // Several bike types: items = [{bike_type, quantity}, ...]. Older apps send one bike_type + quantity.
+        $wanted = [];
+        $raw_items = isset($data['items']) && is_array($data['items']) ? $data['items'] : [['bike_type' => $data['bike_type'] ?? '', 'quantity' => $data['quantity'] ?? 1]];
+        foreach (array_slice($raw_items, 0, 20) as $raw) {
+            if (!is_array($raw)) {
+                continue;
+            }
+            $type = sanitize_text_field($raw['bike_type'] ?? ($raw['name'] ?? ''));
+            $qty = (int) ($raw['quantity'] ?? 0);
+            if ($type === '' || $qty === 0) {
+                continue;
+            }
+            if ($qty < 0 || $qty > 50) {
+                return new WP_Error('invalid_quantity', 'Please choose between 1 and 50 bikes. For bigger groups contact us directly.', ['status' => 400]);
+            }
+            $key = strtolower($type);
+            $wanted[$key] = ['name' => $type, 'quantity' => ($wanted[$key]['quantity'] ?? 0) + $qty];
+        }
+        $quantity = array_sum(array_column($wanted, 'quantity'));
+        $bike_type = $wanted ? reset($wanted)['name'] : '';
         $start_date = sanitize_text_field($data['start_date'] ?? '');
         $end_date = sanitize_text_field($data['end_date'] ?? '');
         $notes = sanitize_textarea_field($data['notes'] ?? '');
         $source = sanitize_key($data['source'] ?? '') === 'website' ? 'website' : 'app';
 
-        if (!$name || !$bike_type || !$start_date || !$end_date) {
+        if (!$wanted) {
+            return new WP_Error('missing_fields', 'Please choose at least one bike.', ['status' => 400]);
+        }
+        if (!$name || !$start_date || !$end_date) {
             return new WP_Error('missing_fields', 'Please fill all required fields.', ['status' => 400]);
         }
         if (!$email || !is_email($email)) {
@@ -1445,7 +1504,7 @@ class RentBike_App_Manager {
         if ($start_date < gmdate('Y-m-d', time() - DAY_IN_SECONDS)) {
             return new WP_Error('invalid_dates', 'The start date is in the past.', ['status' => 400]);
         }
-        if ($quantity < 1 || $quantity > 50) {
+        if ($quantity > 50) {
             return new WP_Error('invalid_quantity', 'Please choose between 1 and 50 bikes. For bigger groups contact us directly.', ['status' => 400]);
         }
 
@@ -1455,30 +1514,44 @@ class RentBike_App_Manager {
         }
 
         $bikes = $this->get_bikes(true);
-        $bike = null;
-        foreach ($bikes as $candidate) {
-            if (strcasecmp($candidate['name'], $bike_type) === 0) {
-                $bike = $candidate;
-                $bike_type = $candidate['name'];
-                break;
+        $items = [];
+        $sum = 0.0;
+        $priced = true;
+        foreach ($wanted as $want) {
+            $bike = null;
+            foreach ($bikes as $candidate) {
+                if (strcasecmp($candidate['name'], $want['name']) === 0) {
+                    $bike = $candidate;
+                    break;
+                }
             }
+            if ($bikes && !$bike) {
+                return new WP_Error('invalid_bike', sprintf('"%s" is not one of our bike types. Please choose again.', $want['name']), ['status' => 400]);
+            }
+            $bike_name = $bike ? $bike['name'] : $want['name'];
+            if ($bike) {
+                $left = $this->remaining($bike, $start_date, $end_date);
+                if ($left !== null && $want['quantity'] > $left) {
+                    $message = $left > 0
+                        ? sprintf('Only %d × %s left for these dates. Lower the number of bikes or contact us on WhatsApp.', $left, $bike_name)
+                        : sprintf('%s is fully booked for these dates. Try other dates or contact us on WhatsApp.', $bike_name);
+                    return new WP_Error('not_available', $message, ['status' => 409]);
+                }
+            }
+            $price = $bike && is_numeric($bike['price_per_day']) ? (string) $bike['price_per_day'] : '';
+            if ($price === '') {
+                $priced = false;
+            } else {
+                $sum += (float) $price * $want['quantity'] * $days;
+            }
+            $items[] = ['name' => $bike_name, 'quantity' => $want['quantity'], 'price' => $price];
         }
-        if ($bikes && !$bike) {
-            return new WP_Error('invalid_bike', 'Please choose one of the available bike types.', ['status' => 400]);
-        }
-
-        $total = '';
-        if ($bike) {
-            $left = $this->remaining($bike, $start_date, $end_date);
-            if ($left !== null && $quantity > $left) {
-                $message = $left > 0
-                    ? sprintf('Only %d × %s left for these dates. Lower the number of bikes or contact us on WhatsApp.', $left, $bike_type)
-                    : sprintf('%s is fully booked for these dates. Try other dates or contact us on WhatsApp.', $bike_type);
-                return new WP_Error('not_available', $message, ['status' => 409]);
-            }
-            if (is_numeric($bike['price_per_day'])) {
-                $total = (string) round((float) $bike['price_per_day'] * $quantity * $days, 2);
-            }
+        // A price is only shown when every bike in the booking has one.
+        $total = $items && $priced ? (string) round($sum, 2) : '';
+        if (count($items) > 1) {
+            $bike_type = implode(', ', array_column($items, 'name'));
+        } elseif ($items) {
+            $bike_type = $items[0]['name'];
         }
 
         $s = $this->get_settings();
@@ -1515,6 +1588,8 @@ class RentBike_App_Manager {
         foreach ($fields as $key => $value) {
             update_post_meta($booking_id, $key, $value);
         }
+        update_post_meta($booking_id, 'items', $items);
+        $fields['bikes'] = $this->items_label($items);
 
         // Old flow: the owner confirms each request by hand.
         if (!$instant) {
@@ -1571,7 +1646,7 @@ class RentBike_App_Manager {
         $s = $this->get_settings();
         $total = $fields['total'] !== '' ? $s['currency'] . ' ' . $fields['total'] : '-';
 
-        $summary = "Bike: {$fields['quantity']} x {$fields['bike_type']}\n";
+        $summary = "Bikes: {$fields['bikes']}\n";
         $summary .= "From: {$fields['start_date']}\n";
         $summary .= "To: {$fields['end_date']} ({$days} " . ($days === 1 ? 'day' : 'days') . ")\n";
         $summary .= "Estimated total: {$total}\n";
@@ -1679,7 +1754,7 @@ class RentBike_App_Manager {
             'line_items[0][quantity]' => 1,
             'line_items[0][price_data][currency]' => $s['stripe_currency'],
             'line_items[0][price_data][unit_amount]' => $this->amount_cents($booking_id),
-            'line_items[0][price_data][product_data][name]' => 'Bike rental #' . $booking_id . ': ' . $f['quantity'] . ' x ' . $f['bike_type'] . ', ' . $this->sms_dates($f['start_date'], $f['end_date']),
+            'line_items[0][price_data][product_data][name]' => mb_substr('Bike rental #' . $booking_id . ': ' . $f['bikes'] . ', ' . $this->sms_dates($f['start_date'], $f['end_date']), 0, 250),
             'metadata[booking_id]' => (string) $booking_id,
             'payment_intent_data[metadata][booking_id]' => (string) $booking_id,
             'payment_intent_data[description]' => $s['business_name'] . ' booking #' . $booking_id,
@@ -1748,14 +1823,14 @@ class RentBike_App_Manager {
 
         if ($f['email']) {
             $body = "Hi {$f['name']},\n\nThank you! We received your payment of {$money} for booking #{$booking_id}.\n\n";
-            $body .= "Bike: {$f['quantity']} x {$f['bike_type']}\nFrom: {$f['start_date']}\nTo: {$f['end_date']}\n\nPick-up: {$s['address']}\nQuestions? WhatsApp or call us on {$s['phone']}.\n\nSee you soon,\n{$s['business_name']}\n";
+            $body .= "Bikes: {$f['bikes']}\nFrom: {$f['start_date']}\nTo: {$f['end_date']}\n\nPick-up: {$s['address']}\nQuestions? WhatsApp or call us on {$s['phone']}.\n\nSee you soon,\n{$s['business_name']}\n";
             $sent = wp_mail($f['email'], 'Payment received for booking #' . $booking_id . ' - ' . $s['business_name'], $body, ['Reply-To: ' . $s['business_name'] . ' <' . $s['booking_email'] . '>']);
             $this->log_message($booking_id, 'Payment email', $sent, $sent ? 'to ' . $f['email'] : 'WordPress could not send the email');
         }
         wp_mail(
             $s['booking_email'],
             'Booking #' . $booking_id . ' is paid (' . $money . ')',
-            "{$f['name']} paid {$money} for booking #{$booking_id} ({$f['quantity']} x {$f['bike_type']}, {$f['start_date']} to {$f['end_date']}).\n\n" . admin_url('post.php?post=' . $booking_id . '&action=edit') . "\n"
+            "{$f['name']} paid {$money} for booking #{$booking_id} ({$f['bikes']}, {$f['start_date']} to {$f['end_date']}).\n\n" . admin_url('post.php?post=' . $booking_id . '&action=edit') . "\n"
         );
     }
 
@@ -1792,7 +1867,7 @@ class RentBike_App_Manager {
 
         $summary = '<table>'
             . '<tr><th>Booking</th><td>#' . esc_html($id) . '</td></tr>'
-            . '<tr><th>Bike</th><td>' . esc_html($f['quantity'] . ' x ' . $f['bike_type']) . '</td></tr>'
+            . '<tr><th>Bikes</th><td>' . esc_html($f['bikes']) . '</td></tr>'
             . '<tr><th>Dates</th><td>' . esc_html($this->sms_dates($f['start_date'], $f['end_date'])) . '</td></tr>'
             . '<tr><th>Pick-up</th><td>' . esc_html(trim(strtok($s['address'], ',') ?: $s['address'])) . '</td></tr>'
             . '<tr><th>Total</th><td><strong>' . esc_html($this->format_price($f['total']) ?: '-') . '</strong></td></tr>'
@@ -1836,7 +1911,7 @@ class RentBike_App_Manager {
                 wp_mail(
                     $s['booking_email'],
                     'Booking #' . $id . ': customer pays in the shop',
-                    "{$f['name']} chose to pay " . $this->format_price($f['total']) . " in the shop for booking #{$id} ({$f['quantity']} x {$f['bike_type']}, {$f['start_date']} to {$f['end_date']}).\n\n" . admin_url('post.php?post=' . $id . '&action=edit') . "\n"
+                    "{$f['name']} chose to pay " . $this->format_price($f['total']) . " in the shop for booking #{$id} ({$f['bikes']}, {$f['start_date']} to {$f['end_date']}).\n\n" . admin_url('post.php?post=' . $id . '&action=edit') . "\n"
                 );
             }
             $this->quick_page(
@@ -1968,7 +2043,7 @@ class RentBike_App_Manager {
         $label = $status === 'confirmed' ? 'Confirm' : 'Cancel';
         $summary = '<table>'
             . '<tr><th>Customer</th><td>' . esc_html($f['name']) . '</td></tr>'
-            . '<tr><th>Bike</th><td>' . esc_html($f['quantity'] . ' x ' . $f['bike_type']) . '</td></tr>'
+            . '<tr><th>Bikes</th><td>' . esc_html($f['bikes']) . '</td></tr>'
             . '<tr><th>Dates</th><td>' . esc_html($this->sms_dates($f['start_date'], $f['end_date'])) . '</td></tr>'
             . '<tr><th>Phone</th><td>' . esc_html($f['phone'] ?: '-') . '</td></tr>'
             . '<tr><th>Status</th><td>' . esc_html(self::STATUSES[$current] ?? $current) . '</td></tr>'
