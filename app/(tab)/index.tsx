@@ -11,7 +11,6 @@ import { useBikes } from '../../hooks/useBikes';
 import { useSettings } from '../../hooks/useSettings';
 import { formatPrice } from '../../utils/shop';
 import { Palette, useTheme } from '../../components/ThemeProvider';
-import ThemeToggle from '../../components/ThemeToggle';
 
 // Used until the settings arrive, and with plugin versions that have no gallery yet.
 const UPLOADS = 'https://www.rentbike.nu/wp-content/uploads/';
@@ -58,9 +57,10 @@ export default function HomeScreen() {
                     <View style={styles.topRow}>
                         <View style={styles.eyebrowRow}>
                             <View style={styles.eyebrowLine} />
-                            <Text style={styles.eyebrow}>{settings?.tagline ?? 'Discover Copenhagen by bike'}</Text>
+                            <Text style={styles.eyebrow} numberOfLines={1}>
+                                {settings?.tagline ?? 'Discover Copenhagen by bike'}
+                            </Text>
                         </View>
-                        <ThemeToggle />
                     </View>
 
                     <Text style={styles.title}>{settings?.hero_title ?? 'Rent a bike in Copenhagen'}</Text>
@@ -199,6 +199,7 @@ const makeStyles = (C: Palette) =>
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
+        paddingRight: 52,
         gap: 12,
     },
     eyebrowRow: {

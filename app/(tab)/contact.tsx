@@ -9,7 +9,6 @@ import { useSettings } from '../../hooks/useSettings';
 import { OpeningHour } from '../../types';
 import { capitalize, getOpenStatus } from '../../utils/shop';
 import { Palette, useTheme } from '../../components/ThemeProvider';
-import ThemeToggle from '../../components/ThemeToggle';
 
 const FALLBACK_HOURS: Record<string, OpeningHour> = {
     monday: { closed: false, open: '09:00', close: '17:00' },
@@ -53,7 +52,6 @@ export default function ContactScreen() {
                             <View style={styles.eyebrowLine} />
                             <Text style={styles.eyebrow}>Find us</Text>
                         </View>
-                        <ThemeToggle />
                     </View>
                     <Text style={styles.title}>Ready to ride?</Text>
                     <OpenBadge hours={hours} />
@@ -148,6 +146,7 @@ const makeStyles = (C: Palette) =>
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
+        paddingRight: 52,
         gap: 12,
     },
     eyebrowRow: {

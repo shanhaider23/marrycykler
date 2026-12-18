@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import PageBackground from '../../components/pageBackground';
 import { Palette, useTheme } from '../../components/ThemeProvider';
-import ThemeToggle from '../../components/ThemeToggle';
 import { RADIUS, SPACING } from '../../constants/theme';
 import { useBikes } from '../../hooks/useBikes';
 import { useSettings } from '../../hooks/useSettings';
@@ -86,7 +85,6 @@ export default function BikesScreen() {
                             <View style={styles.eyebrowLine} />
                             <Text style={styles.eyebrow}>Bike rental prices</Text>
                         </View>
-                        <ThemeToggle />
                     </View>
                     <Text style={styles.title}>{'Bikes & prices'}</Text>
                     <Text style={styles.subtitle}>Price per bike per day. Lock and lights included, no deposit.</Text>
@@ -201,6 +199,7 @@ const makeStyles = (C: Palette) =>
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
+            paddingRight: 52,
         },
         eyebrowRow: {
             flexDirection: 'row',

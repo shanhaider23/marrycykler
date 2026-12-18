@@ -108,7 +108,7 @@ export default function BookingConfirmScreen() {
     ].join('\n');
 
     return (
-        <PageBackground>
+        <PageBackground noTopInset>
             <ScrollView contentContainerStyle={styles.content}>
                 <View style={styles.card}>
                     <View style={[styles.icon, (expired || status === 'cancelled') && styles.iconMuted]}>
