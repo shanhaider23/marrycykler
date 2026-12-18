@@ -28,6 +28,7 @@ html[data-rb-theme="light"] body.rb-body { background: #FFFBF0; }
     --bg-rgb: 12, 15, 10;
     --surface-rgb: 17, 20, 8;
     --scheme: dark;
+    --spokes: rgba(240, 237, 230, 0.28);
     background: var(--bg);
     color: var(--white);
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -151,7 +152,7 @@ html[data-rb-theme="light"] body.rb-body { background: #FFFBF0; }
 .rb-site .rb-bike-art { position: relative; width: 84%; height: auto; overflow: visible; }
 .rb-art-frame { stroke: var(--accent); stroke-width: 9; }
 .rb-art-wheel circle { stroke: var(--white); stroke-width: 9; }
-.rb-art-spokes { stroke: rgba(240, 237, 230, 0.28); stroke-width: 2; transform-box: fill-box; transform-origin: center; animation: rb-spin 18s linear 2.5s infinite; will-change: transform; }
+.rb-art-spokes { stroke: var(--spokes); stroke-width: 2; transform-box: fill-box; transform-origin: center; animation: rb-spin 18s linear 2.5s infinite; will-change: transform; }
 .rb-art-saddle { stroke: var(--white); stroke-width: 14; }
 .rb-art-crank { stroke: var(--white); stroke-width: 7; fill: var(--bg); }
 .rb-art-hub { fill: var(--accent); }
@@ -387,6 +388,7 @@ html[data-rb-theme="light"] .rb-site {
     --bg-rgb: 255, 251, 240;
     --surface-rgb: 255, 255, 255;
     --scheme: light;
+    --spokes: rgba(31, 26, 14, 0.3);
 }
 html[data-rb-theme="light"] .rb-site .rb-float,
 html[data-rb-theme="light"] .rb-site .rb-summary,
