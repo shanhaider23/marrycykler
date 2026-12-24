@@ -201,6 +201,9 @@ class RentBike_App_Manager {
             'sms_on_received' => true,
             'sms_on_confirmed' => true,
             'sms_on_cancelled' => true,
+            // SMS to the owner for every new booking
+            'sms_owner_enabled' => true,
+            'sms_owner_phone' => '+45 31 13 11 65',
             // Kept short so one SMS (160 characters) is enough, even with long names.
             'sms_text_received' => self::SMS_TEXTS['received'],
             'sms_text_confirmed' => self::SMS_TEXTS['confirmed'],
@@ -245,7 +248,7 @@ class RentBike_App_Manager {
         }
         $settings['opening_hours'] = $hours;
         $settings['show_banner'] = !empty($settings['show_banner']);
-        foreach (['sms_enabled', 'sms_on_received', 'sms_on_confirmed', 'sms_on_cancelled'] as $flag) {
+        foreach (['sms_enabled', 'sms_on_received', 'sms_on_confirmed', 'sms_on_cancelled', 'sms_owner_enabled'] as $flag) {
             $settings[$flag] = !empty($settings[$flag]);
         }
         $settings['site_enabled'] = !empty($settings['site_enabled']);
@@ -300,6 +303,8 @@ class RentBike_App_Manager {
         $out['sms_text_confirmed_pay'] = sanitize_textarea_field($input['sms_text_confirmed_pay'] ?? '');
         $out['sms_region'] = ($input['sms_region'] ?? '') === 'com' ? 'com' : 'eu';
         $out['sms_sender'] = substr(preg_replace('/[^A-Za-z0-9 ]/', '', (string) ($input['sms_sender'] ?? '')), 0, 11);
+        $out['sms_owner_enabled'] = !empty($input['sms_owner_enabled']);
+        $out['sms_owner_phone'] = sanitize_text_field($input['sms_owner_phone'] ?? '');
         foreach (['received', 'confirmed', 'cancelled'] as $event) {
             $out['sms_on_' . $event] = !empty($input['sms_on_' . $event]);
             $out['sms_text_' . $event] = sanitize_textarea_field($input['sms_text_' . $event] ?? '');
@@ -477,6 +482,21 @@ class RentBike_App_Manager {
                         </td>
                     </tr>
                     <?php $this->text_field('sms_sender', 'Sender name', $s, 'Shown as the sender on the phone. Max 11 letters or digits, no special characters.'); ?>
+                    <tr>
+                        <th scope="row"><label for="rb_sms_owner_phone">SMS to you for every booking</label></th>
+                        <td>
+                            <label><input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[sms_owner_enabled]" value="1" <?php checked($s['sms_owner_enabled']); ?> /> Send me an SMS when a customer books (website and app)</label><br>
+                            <input id="rb_sms_owner_phone" type="tel" class="regular-text" style="margin-top:6px" name="<?php echo esc_attr(self::OPTION); ?>[sms_owner_phone]" value="<?php echo esc_attr($s['sms_owner_phone']); ?>" placeholder="+45 31 13 11 65" />
+                            <?php
+                            $owner_example = $this->owner_sms_text([
+                                'id' => '2190', 'bikes' => '1x City Bike, 2x E-Cargo Bike', 'start' => current_time('Y-m-d'),
+                                'end' => gmdate('Y-m-d', strtotime(current_time('Y-m-d') . ' +2 days')), 'name' => 'Christina Hansen',
+                                'phone' => '+45 12 34 56 78', 'state' => 'PAID ' . $this->format_price(315),
+                            ]);
+                            ?>
+                            <p class="description">Your mobile number. You get the SMS when the booking is confirmed (after payment, or straight away when the customer pays in the shop). Comes on top of the email. Example: <?php echo esc_html($owner_example); ?></p>
+                        </td>
+                    </tr>
                     <?php foreach (['received' => 'Booking request received', 'confirmed' => 'Booking confirmed', 'cancelled' => 'Booking cancelled'] as $event => $label) : ?>
                         <tr>
                             <th scope="row"><?php echo esc_html($label); ?></th>
@@ -995,6 +1015,7 @@ class RentBike_App_Manager {
             $f['email'] ? ['Reply-To: ' . $f['name'] . ' <' . $f['email'] . '>'] : []
         );
 
+        $this->send_owner_sms($booking_id, $paid ? 'PAID ' . $money : ($money ? 'Pays ' . $money . ' in shop' : 'Pays in shop'));
         $this->send_booking_sms($booking_id, 'confirmed');
     }
 
@@ -1073,6 +1094,40 @@ class RentBike_App_Manager {
             $digits = '45' . $digits;
         }
         return (strlen($digits) >= 10 && strlen($digits) <= 15) ? $digits : '';
+    }
+
+    /** Short SMS to the owner about a new booking. */
+    public function owner_sms_text($b) {
+        $name = trim((string) $b['name']);
+        if (mb_strlen($name) > 24) {
+            $name = mb_substr($name, 0, 23) . '.';
+        }
+        return trim('New booking #' . $b['id'] . ': ' . $b['bikes'] . ', ' . $this->sms_dates($b['start'], $b['end']) . '. '
+            . $name . ($b['phone'] !== '' ? ' ' . $b['phone'] : '') . '. ' . $b['state']);
+    }
+
+    /** Tells the owner by SMS that a booking came in. $state: "PAID €315", "Pays €40 in shop" or "Request: confirm in email". Sent once. */
+    private function send_owner_sms($booking_id, $state) {
+        $s = $this->get_settings();
+        if (!$s['sms_enabled'] || !$s['sms_token'] || !$s['sms_owner_enabled'] || trim($s['sms_owner_phone']) === '') {
+            return;
+        }
+        if (get_post_meta($booking_id, 'owner_sms_sent', true)) {
+            return;
+        }
+        update_post_meta($booking_id, 'owner_sms_sent', current_time('mysql'));
+        $f = $this->booking_fields($booking_id);
+        $text = $this->owner_sms_text([
+            'id' => (string) $booking_id,
+            'bikes' => $this->items_label($this->booking_items($booking_id), 'x '),
+            'start' => $f['start_date'],
+            'end' => $f['end_date'],
+            'name' => $f['name'],
+            'phone' => $f['phone'],
+            'state' => $state,
+        ]);
+        $result = $this->send_sms($s['sms_owner_phone'], $text, 'owner-' . $booking_id);
+        $this->log_message($booking_id, 'Owner SMS', $result === true, $result === true ? 'to ' . $s['sms_owner_phone'] : $result);
     }
 
     /** SMS for 'received', 'confirmed' or 'cancelled', if switched on and the customer gave a phone number. */
@@ -1594,6 +1649,7 @@ class RentBike_App_Manager {
         // Old flow: the owner confirms each request by hand.
         if (!$instant) {
             $this->send_booking_emails($booking_id, $fields, $days);
+            $this->send_owner_sms($booking_id, 'Request: confirm it in your email');
             $this->send_booking_sms($booking_id, 'received');
             return rest_ensure_response([
                 'success' => true,
