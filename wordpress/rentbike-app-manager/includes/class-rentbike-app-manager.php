@@ -1419,11 +1419,14 @@ class RentBike_App_Manager {
         $settings['notice_banner'] = '';
         $settings['payments_online'] = $this->payments_ready();
         unset($settings['pay_enabled']);
+        $sms_on = $settings['sms_enabled'] && $settings['sms_token'] !== '';
         foreach (array_keys($settings) as $key) {
             if (strpos($key, 'sms_') === 0 || strpos($key, 'stripe_') === 0) {
                 unset($settings[$key]);
             }
         }
+        // Only whether customers get an SMS (for the phone field label). No keys or texts.
+        $settings['sms_enabled'] = $sms_on;
         return rest_ensure_response($settings);
     }
 

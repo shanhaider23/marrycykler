@@ -13,6 +13,8 @@ import {
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as WebBrowser from 'expo-web-browser';
 import PageBackground from '../../components/pageBackground';
+import PhoneInput from '../../components/PhoneInput';
+import { fullPhone } from '../../constants/countries';
 import { RADIUS, SPACING } from '../../constants/theme';
 import { useBikes } from '../../hooks/useBikes';
 import { useSettings } from '../../hooks/useSettings';
@@ -53,6 +55,7 @@ export default function BookScreen() {
     const [name, setName] = useState('');
     const [email, setEmail] = useState('');
     const [phone, setPhone] = useState('');
+    const [phoneCountry, setPhoneCountry] = useState('DK');
     const [notes, setNotes] = useState('');
     const [picker, setPicker] = useState<'start' | 'end' | null>(null);
     const [available, setAvailable] = useState<Record<string, number | null>>({});
@@ -143,7 +146,7 @@ export default function BookScreen() {
         const payload = {
             name: name.trim(),
             email: email.trim(),
-            phone: phone.trim(),
+            phone: fullPhone(phoneCountry, phone),
             items: items.map(({ bike_type, quantity }) => ({ bike_type, quantity })),
             // Older website plugins read only these two.
             bike_type: items[0]?.bike_type ?? '',
@@ -159,6 +162,8 @@ export default function BookScreen() {
         if (bikeCount > 50) return setError('For more than 50 bikes please message us on WhatsApp.');
         if (!payload.name) return setError('Please add your full name.');
         if (!EMAIL.test(payload.email)) return setError('Please add a valid email address so we can confirm your booking.');
+        const phoneDigits = payload.phone.replace(/\D/g, '').replace(/^00/, '');
+        if (payload.phone && (phoneDigits.length < 8 || phoneDigits.length > 15)) return setError('Please check your phone number, or leave it empty.');
         for (const item of items) {
             const left = available[item.bike_type];
             if (typeof left === 'number' && item.quantity > left) {
@@ -313,8 +318,8 @@ export default function BookScreen() {
                     <TextInput style={styles.input} value={name} onChangeText={setName} autoComplete="name" textContentType="name" placeholderTextColor={C.faint} />
                     <Text style={styles.fieldLabel}>Email</Text>
                     <TextInput style={styles.input} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" textContentType="emailAddress" />
-                    <Text style={styles.fieldLabel}>Phone (optional)</Text>
-                    <TextInput style={styles.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad" autoComplete="tel" textContentType="telephoneNumber" />
+                    <Text style={styles.fieldLabel}>Phone {settings?.sms_enabled ? '(for SMS confirmation)' : '(optional)'}</Text>
+                    <PhoneInput country={phoneCountry} onChangeCountry={setPhoneCountry} value={phone} onChangeText={setPhone} />
                     <Text style={styles.fieldLabel}>Notes (optional)</Text>
                     <TextInput
                         style={[styles.input, styles.textArea]}

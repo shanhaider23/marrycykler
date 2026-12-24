@@ -32,6 +32,8 @@ export type AppSettings = {
   instant_booking?: boolean;
   /** Plugin 3.0+: customers may choose to pay in the shop instead of online. */
   allow_shop_payment?: boolean;
+  /** Customers get an SMS confirmation (website plugin 3.3.2+). */
+  sms_enabled?: boolean;
 };
 
 export type Bike = {

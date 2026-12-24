@@ -362,13 +362,18 @@ $today = current_time('Y-m-d');
                     <label>Full name
                         <input type="text" name="name" autocomplete="name" required>
                     </label>
-                    <div class="rb-row">
-                        <label>Email
-                            <input type="email" name="email" autocomplete="email" required>
-                        </label>
-                        <label>Phone <span class="rb-muted"><?php echo $s['sms_enabled'] ? '(for SMS confirmation)' : '(optional)'; ?></span>
-                            <input type="tel" name="phone" autocomplete="tel">
-                        </label>
+                    <label>Email
+                        <input type="email" name="email" autocomplete="email" required>
+                    </label>
+                    <div class="rb-field">
+                        <label for="rb-phone">Phone <span class="rb-muted"><?php echo $s['sms_enabled'] ? '(for SMS confirmation)' : '(optional)'; ?></span></label>
+                        <div class="rb-phone">
+                            <div class="rb-cc">
+                                <span id="rb-cc-show" aria-hidden="true">+45</span>
+                                <select id="rb-cc" aria-label="Country code"><option value="DK">Denmark (+45)</option></select>
+                            </div>
+                            <input id="rb-phone" type="tel" name="phone" autocomplete="tel-national" placeholder="Mobile number">
+                        </div>
                     </div>
                     <label>Notes <span class="rb-muted">(optional)</span>
                         <textarea name="notes" rows="3" placeholder="Pick-up time, child seat, cargo preference…"></textarea>
