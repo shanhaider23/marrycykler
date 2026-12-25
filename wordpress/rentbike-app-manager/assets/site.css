@@ -253,6 +253,9 @@ html[data-rb-theme="light"] body.rb-body { background: #FFFBF0; }
 .rb-site .rb-form .rb-stepper input { width: 64px; min-height: 44px; padding: 6px; background: transparent; border-color: transparent; font-size: 22px; font-weight: 800; text-align: center; -moz-appearance: textfield; appearance: textfield; }
 .rb-stepper input::-webkit-outer-spin-button, .rb-stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 
+/* Cloudflare Turnstile "I am human" check above the button */
+.rb-captcha { min-height: 65px; margin: 0 0 16px; }
+.rb-captcha iframe { max-width: 100%; }
 .rb-site .rb-form .rb-hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 .rb-error { padding: 14px 18px !important; background: rgba(240, 138, 122, 0.08); border: 1px solid rgba(240, 138, 122, 0.4) !important; border-radius: 14px; color: var(--red) !important; font-size: 15px; }
 .rb-error[hidden], .rb-done[hidden], .rb-form[hidden], .rb-summary[hidden] { display: none; }

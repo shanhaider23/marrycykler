@@ -34,6 +34,12 @@ export type AppSettings = {
   allow_shop_payment?: boolean;
   /** Customers get an SMS confirmation (website plugin 3.3.2+). */
   sms_enabled?: boolean;
+  /** Plugin 3.4+: most bikes in one booking that is paid in the shop (0 = no limit). */
+  shop_max_bikes?: number;
+  /** Plugin 3.4+: shop bookings are confirmed by tapping a link in an email. */
+  shop_email_check?: boolean;
+  /** Plugin 3.4+: the "I am human" check (Cloudflare Turnstile) must be passed to book. */
+  captcha?: boolean;
 };
 
 export type Bike = {
@@ -58,7 +64,8 @@ export type Availability = {
   available: number | null;
 };
 
-export type BookingStatus = 'new' | 'pending' | 'confirmed' | 'completed' | 'cancelled';
+/** 'check_email' (plugin 3.4+): waiting for the customer to tap the link in the email. */
+export type BookingStatus = 'new' | 'pending' | 'check_email' | 'confirmed' | 'completed' | 'cancelled';
 
 export type BookingResult = {
   success: boolean;
@@ -74,6 +81,8 @@ export type BookingResult = {
   access?: string;
   pay_url?: string;
   payment_choice?: 'shop' | 'online';
+  /** The address the confirmation link was sent to (status 'check_email'). */
+  email?: string;
 };
 
 export type BookingState = {
@@ -100,4 +109,6 @@ export type BookingPayload = {
   notes?: string;
   source?: 'app' | 'website';
   payment_choice?: 'online' | 'shop';
+  /** Answer of the "I am human" check, when the shop has it switched on. */
+  captcha_token?: string;
 };

@@ -15,6 +15,7 @@ type Params = {
     id?: string;
     access?: string;
     status?: string;
+    email?: string;
     total?: string;
     payUrl?: string;
     bike?: string;
@@ -38,6 +39,8 @@ export default function BookingConfirmScreen() {
     const [state, setState] = useState<BookingState | null>(null);
     const status = state?.status ?? p.status ?? 'new';
     const waitingForPayment = status === 'pending';
+    // Paid in the shop: confirmed when the customer taps the link in the email (plugin 3.4+).
+    const waitingForEmail = status === 'check_email';
 
     // Ask the website how the booking stands (needs the key from the booking answer).
     const refresh = useCallback(async () => {
@@ -53,10 +56,10 @@ export default function BookingConfirmScreen() {
         refresh();
     }, [refresh]);
 
-    // While waiting for the payment: check every 3 seconds, and when the app comes back from the browser.
+    // While waiting for the payment or the email link: check every few seconds, and when the app comes back.
     useEffect(() => {
-        if (!waitingForPayment) return;
-        const timer = setInterval(refresh, 3000);
+        if (!waitingForPayment && !waitingForEmail) return;
+        const timer = setInterval(refresh, waitingForEmail ? 5000 : 3000);
         const sub = AppState.addEventListener('change', (next) => {
             if (next === 'active') refresh();
         });
@@ -64,10 +67,11 @@ export default function BookingConfirmScreen() {
             clearInterval(timer);
             sub.remove();
         };
-    }, [waitingForPayment, refresh]);
+    }, [waitingForPayment, waitingForEmail, refresh]);
 
     const paid = !!state?.paid;
     const expired = status === 'cancelled' && !!state?.expired;
+    const shopBooking = state?.payment_choice === 'shop';
     const amount = formatPrice(paid ? state?.paid_amount : state?.total ?? p.total, currency);
     const payUrl = state?.pay_url || p.payUrl || '';
 
@@ -86,6 +90,16 @@ export default function BookingConfirmScreen() {
         eyebrow = 'Waiting for payment';
         title = 'Finish your payment';
         text = `Your bikes are held for 30 minutes. Pay in the window that opened${amount ? ` (${amount})` : ''}, and your booking is confirmed automatically.`;
+    } else if (waitingForEmail) {
+        icon = 'mail-outline';
+        eyebrow = 'Almost done';
+        title = 'Check your email';
+        text = `We sent an email to ${p.email || 'you'}. Tap the link in it within 30 minutes to confirm booking #${p.id}. Until then the bikes are held for you. No email? Look in your spam folder.`;
+    } else if (expired && shopBooking) {
+        icon = 'time-outline';
+        eyebrow = 'Reservation expired';
+        title = 'Email not confirmed';
+        text = 'The link in the email was not tapped within 30 minutes, so the bikes were released. You can simply book again.';
     } else if (expired) {
         icon = 'time-outline';
         eyebrow = 'Reservation expired';
@@ -136,6 +150,13 @@ export default function BookingConfirmScreen() {
                             <Row label="From" value={p.start ?? ''} styles={styles} />
                             <Row label="To" value={p.end ?? ''} styles={styles} />
                             {!!amount && <Row label={paid ? 'Paid' : 'Total'} value={amount} styles={styles} />}
+                        </View>
+                    )}
+
+                    {waitingForEmail && (
+                        <View style={styles.waiting}>
+                            <ActivityIndicator color={C.accent} size="small" />
+                            <Text style={styles.waitingText}>Waiting for you to tap the link…</Text>
                         </View>
                     )}
 

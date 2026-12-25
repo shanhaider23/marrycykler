@@ -322,6 +322,31 @@
     var payOnline = !!cfg.payments;
     var redirecting = false;
 
+    /* ---------- "I am human" check (Cloudflare Turnstile), when switched on ---------- */
+
+    var captchaBox = $('rb-captcha');
+    var captchaId = null;
+    window.rbTurnstileReady = function () {
+        if (!captchaBox || !window.turnstile || captchaId !== null) return;
+        captchaId = window.turnstile.render(captchaBox, {
+            sitekey: captchaBox.getAttribute('data-sitekey'),
+            theme: document.documentElement.getAttribute('data-rb-theme') === 'light' ? 'light' : 'dark',
+            size: 'flexible',
+            action: 'booking'
+        });
+    };
+    function captchaToken() {
+        return captchaId !== null && window.turnstile ? window.turnstile.getResponse(captchaId) || '' : '';
+    }
+    function resetCaptcha() {
+        if (captchaId !== null && window.turnstile) window.turnstile.reset(captchaId); // each answer works only once
+    }
+
+    // Bookings that are not paid now (pay in the shop, or a request) have a bike limit.
+    function paysNow() {
+        return instant && payOnline && paymentChoice() !== 'shop';
+    }
+
     function paymentChoice() {
         var field = form.elements.payment_choice;
         return field ? (field.value || 'online') : 'online';
@@ -470,6 +495,12 @@
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)) return 'Please add a valid email address so we can confirm your booking.';
         var phoneDigits = payload.phone.replace(/\D/g, '').replace(/^00/, '');
         if (payload.phone && (phoneDigits.length < 8 || phoneDigits.length > 15)) return 'Please check your phone number, or leave it empty.';
+        var max = parseInt(cfg.shopMax, 10) || 0;
+        if (max > 0 && count > max && !paysNow()) {
+            return instant && payOnline
+                ? 'To pay in the shop you can book up to ' + max + ' bikes. For more bikes choose "Pay now online", or message us on WhatsApp.'
+                : 'Online you can book up to ' + max + ' bikes at a time. For more bikes please message us on WhatsApp.';
+        }
         for (var i = 0; i < payload.items.length; i++) {
             var it = payload.items[i];
             var left = available[it.bike_type];
@@ -508,10 +539,16 @@
             notes: form.elements.notes.value.trim(),
             website: form.elements.website.value,
             payment_choice: paymentChoice(),
+            captcha_token: captchaToken(),
             source: 'website'
         };
 
         var problem = validate(payload);
+        if (!problem && cfg.captcha && !payload.captcha_token) {
+            problem = captchaBox && window.turnstile
+                ? 'Please wait a moment for the security check above the button to finish, then try again.'
+                : 'The security check could not load. Please reload the page, or message us on WhatsApp.';
+        }
         if (problem) {
             showError(problem);
             return;
@@ -548,7 +585,13 @@
                     $('rb-done-text').textContent = 'Booking #' + body.booking_id + ' is confirmed. '
                         + (!isNaN(amount) && amount > 0 ? 'Pay ' + money(amount) + ' in the shop when you pick up the bikes. ' : '')
                         + 'A confirmation is on its way to your email.';
+                } else if (body.status === 'check_email') {
+                    $('rb-done-eyebrow').textContent = 'Almost done';
+                    $('rb-done-title').textContent = 'Check your email';
+                    $('rb-done-text').textContent = 'We sent an email to ' + payload.email + '. Tap the link in it within 30 minutes to confirm booking #'
+                        + body.booking_id + '. Until then the bikes are held for you. No email? Look in your spam folder.';
                 } else {
+                    $('rb-done-title').textContent = 'Thank you, we got it.';
                     $('rb-done-text').textContent = 'Your booking request #' + body.booking_id + ' has been received. We will contact you shortly to confirm. A copy is on its way to your email.';
                 }
                 $('rb-done-wa').href = 'https://wa.me/' + cfg.whatsapp + '?text=' + encodeURIComponent(whatsappText(payload, body.booking_id));
@@ -565,6 +608,7 @@
             })
             .then(function () {
                 if (redirecting) return;
+                resetCaptcha();
                 submit.disabled = false;
                 submit.textContent = submitLabel();
             });

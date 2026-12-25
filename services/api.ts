@@ -1,7 +1,11 @@
 // services/api.ts
 import { AppSettings, Availability, Bike, BookingPayload, BookingResult, BookingState, FaqItem } from '../types';
 
-const BASE_URL = 'https://www.rentbike.nu/wp-json/rentbike/v1';
+const SITE_URL = 'https://www.rentbike.nu';
+const BASE_URL = `${SITE_URL}/wp-json/rentbike/v1`;
+
+/** The website's small "I am human" check page, shown inside the booking form. */
+export const captchaUrl = (theme: 'dark' | 'light') => `${SITE_URL}/?rentbike_captcha=1&theme=${theme}`;
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`${BASE_URL}${path}`, {

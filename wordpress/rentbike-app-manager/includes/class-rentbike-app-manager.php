@@ -6,6 +6,19 @@ if (!defined('ABSPATH')) {
 
 class RentBike_App_Manager {
     const OPTION = 'rentbike_app_settings';
+    /** People who may not book online: emails, phone numbers (digits) and "ip:<hash>". */
+    const BLOCK_OPTION = 'rentbike_blocked';
+    /** Bookings that are paid in the shop, per email / phone / internet connection, per 24 hours. */
+    const SHOP_PER_PERSON = 2;
+    /** Addresses that can never receive email: test domains and throwaway inboxes. */
+    const FAKE_EMAIL_DOMAINS = [
+        'example.com', 'example.org', 'example.net', 'example.dk', 'test.com', 'test.dk', 'test.de', 'domain.com', 'email.test',
+        'mailinator.com', 'guerrillamail.com', 'guerrillamail.net', 'sharklasers.com', 'grr.la', '10minutemail.com', 'temp-mail.org',
+        'tempmail.com', 'tempmail.dev', 'tempail.com', 'yopmail.com', 'yopmail.fr', 'trashmail.com', 'trashmail.de', 'getnada.com',
+        'maildrop.cc', 'dispostable.com', 'throwawaymail.com', 'fakeinbox.com', 'mailnesia.com', 'emailondeck.com', 'mohmal.com',
+        'minuteinbox.com', 'mintemail.com', 'spamgourmet.com', 'mailcatch.com', 'moakt.com', 'tempr.email', 'discard.email',
+        'burnermail.io', 'inboxkitten.com', 'mail.tm', 'emailfake.com', 'fakemail.net', 'byom.de', 'wegwerfmail.de',
+    ];
     const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
     const STATUSES = [
         'new' => 'New',
@@ -87,6 +100,8 @@ class RentBike_App_Manager {
         add_action('template_redirect', [$this, 'redirect_old_pages']);
         add_action('init', [$this, 'handle_quick_action'], 20);
         add_action('init', [$this, 'handle_pay_link'], 20);
+        add_action('init', [$this, 'handle_verify_link'], 20);
+        add_action('init', [$this, 'handle_captcha_page'], 20);
         add_action('rentbike_expire_holds', [$this, 'expire_holds']);
         add_action('init', function () {
             if (!wp_next_scheduled('rentbike_expire_holds')) {
@@ -142,6 +157,149 @@ class RentBike_App_Manager {
         register_setting('rentbike_app_settings', self::OPTION, [
             'sanitize_callback' => [$this, 'sanitize_settings'],
         ]);
+        register_setting('rentbike_app_settings', self::BLOCK_OPTION, [
+            'sanitize_callback' => [$this, 'sanitize_blocked'],
+        ]);
+    }
+
+    /** The block list: one email, phone number or "ip:..." per line (text from the settings page, or a list). */
+    public function sanitize_blocked($input) {
+        $lines = is_array($input) ? $input : preg_split('/[\r\n,;]+/', (string) $input);
+        $out = [];
+        foreach ($lines as $line) {
+            $line = trim((string) $line);
+            if (strpos($line, '@') !== false) {
+                $email = strtolower(sanitize_email($line));
+                if ($email) {
+                    $out[] = $email;
+                }
+            } elseif (stripos($line, 'ip:') === 0) {
+                $hash = strtolower(preg_replace('/[^a-f0-9]/i', '', substr($line, 3)));
+                if (strlen($hash) === 16) {
+                    $out[] = 'ip:' . $hash;
+                }
+            } else {
+                $digits = preg_replace('/\D+/', '', $line);
+                if (strlen($digits) >= 6) {
+                    $out[] = $digits;
+                }
+            }
+        }
+        return array_slice(array_values(array_unique($out)), 0, 500);
+    }
+
+    public function get_blocked() {
+        $list = get_option(self::BLOCK_OPTION, []);
+        return is_array($list) ? $list : [];
+    }
+
+    /** Short fingerprint of an internet address. The address itself is not stored. */
+    private function ip_hash($ip) {
+        return substr(hash_hmac('sha256', (string) $ip, wp_salt('auth') . '|rentbike-ip'), 0, 16);
+    }
+
+    /** Last 8 digits of a phone number: the same for "+45 31 13 11 65" and "31131165". */
+    private function phone_key($phone) {
+        $digits = preg_replace('/\D+/', '', (string) $phone);
+        return strlen($digits) >= 6 ? substr($digits, -8) : '';
+    }
+
+    private function is_blocked($email, $phone, $ip_hash) {
+        $email = strtolower((string) $email);
+        $phone = $this->phone_key($phone);
+        foreach ($this->get_blocked() as $entry) {
+            if ($entry === $email || $entry === 'ip:' . $ip_hash || ($phone !== '' && strpos($entry, '@') === false && strpos($entry, 'ip:') !== 0 && substr($entry, -8) === $phone)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function captcha_ready() {
+        $s = $this->get_settings();
+        return $s['captcha_site_key'] !== '' && $s['captcha_secret'] !== '';
+    }
+
+    /** Asks Cloudflare whether the "I am human" check was passed. True, or an error message. */
+    private function check_captcha($token, $ip) {
+        $s = $this->get_settings();
+        $response = wp_remote_post('https://challenges.cloudflare.com/turnstile/v0/siteverify', [
+            'timeout' => 10,
+            'body' => ['secret' => $s['captcha_secret'], 'response' => (string) $token, 'remoteip' => (string) $ip],
+        ]);
+        if (is_wp_error($response)) {
+            // Cloudflare unreachable: do not turn real customers away. The other checks still apply.
+            return true;
+        }
+        $data = json_decode((string) wp_remote_retrieve_body($response), true);
+        if (is_array($data) && !empty($data['success'])) {
+            delete_option('rentbike_captcha_problem');
+            return true;
+        }
+        $codes = is_array($data) && isset($data['error-codes']) ? implode(', ', (array) $data['error-codes']) : 'no answer';
+        if (strpos($codes, 'invalid-input-secret') !== false) {
+            // Wrong secret key in the settings: a setup mistake, not a robot. Let the booking through
+            // and warn on the settings page.
+            update_option('rentbike_captcha_problem', 'The Turnstile secret key is not accepted by Cloudflare. Copy it again.', false);
+            return true;
+        }
+        delete_option('rentbike_captcha_problem');
+        return $codes;
+    }
+
+    /**
+     * '' when the email can receive mail, otherwise a message for the customer.
+     * Catches test domains, throwaway inboxes and domains that do not exist.
+     */
+    private function email_problem($email) {
+        $domain = strtolower((string) substr(strrchr((string) $email, '@'), 1));
+        $bad = 'Please use your real email address. We send your booking confirmation there.';
+        if ($domain === '' || in_array($domain, self::FAKE_EMAIL_DOMAINS, true) || preg_match('/\.(test|example|invalid|localhost|local)$/', $domain)) {
+            return $bad;
+        }
+        if (!function_exists('dns_get_record')) {
+            return '';
+        }
+        $cache = 'rentbike_mx_' . md5($domain);
+        $known = get_transient($cache);
+        if ($known === 'ok' || $known === 'bad') {
+            return $known === 'ok' ? '' : $bad;
+        }
+        $result = 'ok';
+        $mx = @dns_get_record($domain, DNS_MX);
+        if ($mx === false) {
+            return ''; // DNS lookups not possible here: do not block anyone
+        }
+        if ($mx) {
+            // "Null MX" (a single "." target) means the domain takes no email, like example.com.
+            $targets = array_filter(array_map(function ($row) {
+                return trim((string) ($row['target'] ?? ''), '. ');
+            }, $mx));
+            $result = $targets ? 'ok' : 'bad';
+        } else {
+            $a = @dns_get_record($domain, DNS_A);
+            $result = $a === false || $a ? 'ok' : 'bad';
+        }
+        set_transient($cache, $result, $result === 'ok' ? DAY_IN_SECONDS : HOUR_IN_SECONDS);
+        return $result === 'ok' ? '' : $bad;
+    }
+
+    /** True for numbers like 1234567890, 12345678 or 11111111. */
+    private function fake_phone($phone) {
+        $digits = preg_replace('/\D+/', '', (string) $phone);
+        if ($digits === '') {
+            return false;
+        }
+        $tail = substr($digits, -8);
+        if (preg_match('/^(\d)\1+$/', $tail)) {
+            return true;
+        }
+        foreach (['0123456789012', '9876543210987'] as $run) {
+            if (strpos($run, $tail) !== false || strpos($run, substr($digits, -10)) !== false && strlen($digits) >= 10) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public function default_settings() {
@@ -214,6 +372,12 @@ class RentBike_App_Manager {
             // Instant booking: no confirmation by hand; with online payment the customer pays when booking.
             'instant_booking' => true,
             'allow_shop_payment' => false,
+            // Spam protection for bookings that are not paid online.
+            'shop_max_bikes' => 5,
+            'shop_email_check' => true,
+            // Cloudflare Turnstile (free "I am human" check). On when both keys are saved.
+            'captcha_site_key' => '',
+            'captcha_secret' => '',
             'stripe_secret' => '',
             'stripe_webhook_secret' => '',
             'stripe_currency' => '',
@@ -232,6 +396,8 @@ class RentBike_App_Manager {
         $settings['pay_enabled'] = !empty($settings['pay_enabled']);
         $settings['instant_booking'] = !empty($settings['instant_booking']);
         $settings['allow_shop_payment'] = !empty($settings['allow_shop_payment']);
+        $settings['shop_email_check'] = !empty($settings['shop_email_check']);
+        $settings['shop_max_bikes'] = max(0, min(50, (int) $settings['shop_max_bikes']));
         if (!in_array($settings['stripe_currency'], ['eur', 'dkk'], true)) {
             // Same currency the prices are shown in.
             $settings['stripe_currency'] = preg_match('/€|eur/i', (string) $settings['currency']) ? 'eur' : 'dkk';
@@ -299,6 +465,12 @@ class RentBike_App_Manager {
         $out['pay_enabled'] = !empty($input['pay_enabled']);
         $out['instant_booking'] = !empty($input['instant_booking']);
         $out['allow_shop_payment'] = !empty($input['allow_shop_payment']);
+        $out['shop_max_bikes'] = max(0, min(50, (int) ($input['shop_max_bikes'] ?? 5)));
+        $out['shop_email_check'] = !empty($input['shop_email_check']);
+        $out['captcha_site_key'] = preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($input['captcha_site_key'] ?? ''));
+        $saved_captcha = is_array($saved) ? (string) ($saved['captcha_secret'] ?? '') : '';
+        $typed_captcha = preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($input['captcha_secret'] ?? ''));
+        $out['captcha_secret'] = !empty($input['captcha_secret_remove']) ? '' : ($typed_captcha !== '' ? $typed_captcha : $saved_captcha);
         $out['stripe_currency'] = in_array($input['stripe_currency'] ?? '', ['eur', 'dkk'], true) ? $input['stripe_currency'] : '';
         $out['sms_text_confirmed_pay'] = sanitize_textarea_field($input['sms_text_confirmed_pay'] ?? '');
         $out['sms_region'] = ($input['sms_region'] ?? '') === 'com' ? 'com' : 'eu';
@@ -339,7 +511,7 @@ class RentBike_App_Manager {
 
         // Empty text fields fall back to defaults so the app never gets blanks.
         foreach ($out as $key => $value) {
-            if ($value === '' && !in_array($key, ['play_url', 'reviews_url', 'reviews_shortcode', 'notice_banner', 'location_note', 'seo_title', 'seo_description', 'sms_token', 'stripe_secret', 'stripe_webhook_secret', 'stripe_currency'], true)) {
+            if ($value === '' && !in_array($key, ['play_url', 'reviews_url', 'reviews_shortcode', 'notice_banner', 'location_note', 'seo_title', 'seo_description', 'sms_token', 'stripe_secret', 'stripe_webhook_secret', 'stripe_currency', 'captcha_site_key', 'captcha_secret'], true)) {
                 unset($out[$key]);
             }
         }
@@ -377,7 +549,7 @@ class RentBike_App_Manager {
 <h2>Why we collect it</h2>
 <p>We use these details only to handle your booking: to check availability, confirm the rental, and contact you about it. We do not use them for advertising and we do not sell them.</p>
 <h2>Who receives it</h2>
-<p>Your booking is stored on our website and sent by email to {$name} staff. Our website hosting and email providers process the data on our behalf. If you choose to contact us on WhatsApp, your message is handled by WhatsApp under its own privacy policy." . ($this->payments_ready() ? ' Online payments are handled by Stripe under its own privacy policy. We never see or store your card details.' : '') . "</p>
+<p>Your booking is stored on our website and sent by email to {$name} staff. Our website hosting and email providers process the data on our behalf. If you choose to contact us on WhatsApp, your message is handled by WhatsApp under its own privacy policy." . ($this->payments_ready() ? ' Online payments are handled by Stripe under its own privacy policy. We never see or store your card details.' : '') . ($this->captcha_ready() ? ' To stop spam, the booking form uses Cloudflare Turnstile, which checks that a real person is booking.' : '') . "</p>
 <h2>How long we keep it</h2>
 <p>We keep booking details only as long as needed to handle your rental and to meet legal obligations such as bookkeeping rules. After that they are deleted.</p>
 <h2>Your rights</h2>
@@ -550,6 +722,47 @@ class RentBike_App_Manager {
                         <td>
                             <label><input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[allow_shop_payment]" value="1" <?php checked($s['allow_shop_payment']); ?> /> Customers may choose to pay in the shop instead of online</label>
                             <p class="description">Off: everyone pays online when booking (once online payment is set up below).</p>
+                        </td>
+                    </tr>
+                </table>
+
+                <h2 id="spam">Spam protection</h2>
+                <p>Stops fake bookings that block your bikes. Bookings paid online are safe already: bikes are only held for 30 minutes until the payment goes through. These settings are for bookings that are paid in the shop.</p>
+                <?php $captcha_problem = get_option('rentbike_captcha_problem'); ?>
+                <?php if ($captcha_problem) : ?><div class="notice notice-error inline"><p><?php echo esc_html($captcha_problem); ?></p></div><?php endif; ?>
+                <table class="form-table">
+                    <tr>
+                        <th scope="row">Email check</th>
+                        <td>
+                            <label><input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[shop_email_check]" value="1" <?php checked($s['shop_email_check']); ?> /> Customers who pay in the shop must tap a link in their email to confirm (recommended)</label>
+                            <p class="description">The bikes are held for 30 minutes. If the link is not tapped, the booking cancels itself and the bikes are free again. Fake email addresses can never confirm. You get the booking email and SMS only after the customer confirmed.</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="rb_shop_max_bikes">Most bikes when paying in the shop</label></th>
+                        <td>
+                            <input id="rb_shop_max_bikes" type="number" min="0" max="50" class="small-text" name="<?php echo esc_attr(self::OPTION); ?>[shop_max_bikes]" value="<?php echo esc_attr($s['shop_max_bikes']); ?>" /> bikes per booking
+                            <p class="description">More bikes must be paid online (or booked with you on WhatsApp). 0 = no limit. Also: at most <?php echo (int) self::SHOP_PER_PERSON; ?> shop bookings per person per day, and fake email addresses (like example.com) and phone numbers (like 1234567890) are refused.</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="rb_captcha_site_key">"I am human" check (Cloudflare Turnstile)</label></th>
+                        <td>
+                            <input id="rb_captcha_site_key" type="text" class="regular-text" name="<?php echo esc_attr(self::OPTION); ?>[captcha_site_key]" value="<?php echo esc_attr($s['captcha_site_key']); ?>" placeholder="Site key (0x4AAAA…)" autocomplete="off" />
+                            <p class="description" style="margin-bottom:8px">Site key</p>
+                            <input id="rb_captcha_secret" type="password" class="regular-text" name="<?php echo esc_attr(self::OPTION); ?>[captcha_secret]" value="" placeholder="<?php echo $s['captcha_secret'] ? esc_attr('Saved. Leave empty to keep it.') : 'Secret key'; ?>" autocomplete="new-password" />
+                            <?php if ($s['captcha_secret']) : ?>
+                                <label style="margin-left:8px"><input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[captcha_secret_remove]" value="1" /> Remove saved key</label>
+                            <?php endif; ?>
+                            <p class="description">Secret key. <strong><?php echo $this->captcha_ready() ? 'ON: every booking on the website and in the app is checked.' : 'OFF: save both keys to turn it on.'; ?></strong></p>
+                            <p class="description">Free. Stops robots; most people never see a puzzle. How to get the keys: go to dash.cloudflare.com (make a free account) → Turnstile → Add widget. Name: RentBike. Hostnames: <code>rentbike.nu</code> and <code>www.rentbike.nu</code>. Widget mode: Managed. Then copy the Site key and the Secret key here.<br>Customers with an old version of the app are asked to update it.</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="rb_blocked">Blocked people</label></th>
+                        <td>
+                            <textarea id="rb_blocked" class="large-text code" rows="4" name="<?php echo esc_attr(self::BLOCK_OPTION); ?>" placeholder="spam@example.com&#10;+1234567890"><?php echo esc_textarea(implode("\n", $this->get_blocked())); ?></textarea>
+                            <p class="description">These cannot book online: one email, phone number or internet connection ("ip:…") per line. The <strong>Cancel and block</strong> link in each booking email adds them here. Delete a line to unblock.</p>
                         </td>
                     </tr>
                 </table>
@@ -1007,6 +1220,9 @@ class RentBike_App_Manager {
         $owner = 'New booking #' . $booking_id . ' - ' . ($paid ? 'PAID ' . $money : 'pays ' . ($money ?: '') . ' in the shop') . "\n\n";
         $owner .= "Name: {$f['name']}\nEmail: {$f['email']}\nPhone: " . ($f['phone'] ?: '-') . "\n{$details}Notes: " . ($notes ?: '-') . "\n\n";
         $owner .= "Cancel (tells the customer, frees the bikes):\n" . $this->quick_url($booking_id, 'cancelled') . "\n\n";
+        if (!$paid) {
+            $owner .= "Spam or fake booking? Cancel and block this person (no message is sent to them):\n" . $this->quick_url($booking_id, 'block') . "\n\n";
+        }
         $owner .= 'Open in WordPress: ' . admin_url('post.php?post=' . $booking_id . '&action=edit') . "\n";
         wp_mail(
             $s['booking_email'],
@@ -1053,8 +1269,140 @@ class RentBike_App_Manager {
             }
             update_post_meta($id, 'status', 'cancelled');
             update_post_meta($id, 'hold_expired', 1);
-            $this->log_message($id, 'Reservation', true, 'Released: not paid within 30 minutes');
+            $this->log_message($id, 'Reservation', true, get_post_meta($id, 'email_check', true)
+                ? 'Released: the customer did not confirm the email within 30 minutes'
+                : 'Released: not paid within 30 minutes');
         }
+    }
+
+    /** Status for the app and website: "check_email" while waiting for the customer to tap the email link. */
+    private function public_status($booking_id) {
+        $status = get_post_meta($booking_id, 'status', true) ?: 'new';
+        return $status === 'pending' && get_post_meta($booking_id, 'email_check', true) ? 'check_email' : $status;
+    }
+
+    private function verify_key($booking_id) {
+        return substr(hash_hmac('sha256', $booking_id . '|verify', wp_salt('auth') . '|rentbike-verify'), 0, 16);
+    }
+
+    public function verify_url($booking_id) {
+        return home_url('/') . '?rbverify=' . $booking_id . '.' . $this->verify_key($booking_id);
+    }
+
+    /** Holds the bikes for 30 minutes and emails the customer a link to confirm. */
+    private function start_email_check($booking_id) {
+        $s = $this->get_settings();
+        $f = $this->booking_fields($booking_id);
+        update_post_meta($booking_id, 'status', 'pending');
+        update_post_meta($booking_id, 'email_check', 1);
+        update_post_meta($booking_id, 'hold_until', time() + 30 * MINUTE_IN_SECONDS);
+        $money = $this->format_price($f['total']);
+        $body = "Hi {$f['name']},\n\nPlease confirm your booking #{$booking_id}. Tap this link within 30 minutes:\n\n" . $this->verify_url($booking_id) . "\n\n";
+        $body .= "Bikes: {$f['bikes']}\nFrom: {$f['start_date']}\nTo: {$f['end_date']}\n" . ($money ? "To pay in the shop at pick-up: {$money}\n" : '');
+        $body .= "\nThe bikes are held for you for 30 minutes. If you do not tap the link, the booking is cancelled by itself.\n";
+        $body .= "Did not book? Just ignore this email.\n\nQuestions? WhatsApp or call us on {$s['phone']}.\n\n{$s['business_name']}\n";
+        $sent = wp_mail($f['email'], 'Confirm your booking #' . $booking_id . ' - ' . $s['business_name'], $body, ['Reply-To: ' . $s['business_name'] . ' <' . $s['booking_email'] . '>']);
+        $this->log_message($booking_id, 'Email check', $sent, $sent ? 'Confirmation link sent to ' . $f['email'] : 'WordPress could not send the email');
+    }
+
+    /** True when every bike of this booking is still free (the booking itself not counted while cancelled). */
+    private function items_still_free($booking_id) {
+        $f = $this->booking_fields($booking_id);
+        foreach ($this->booking_items($booking_id) as $item) {
+            foreach ($this->get_bikes(true) as $bike) {
+                if (strcasecmp($bike['name'], (string) $item['name']) === 0) {
+                    $left = $this->remaining($bike, $f['start_date'], $f['end_date']);
+                    if ($left !== null && (int) $item['quantity'] > $left) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /** The customer taps the link in the email: ?rbverify=ID.KEY */
+    public function handle_verify_link() {
+        if (!isset($_GET['rbverify'])) {
+            return;
+        }
+        nocache_headers();
+        header('X-Robots-Tag: noindex, nofollow');
+        $parts = explode('.', sanitize_text_field(wp_unslash($_GET['rbverify'])), 2);
+        $id = absint($parts[0] ?? 0);
+        if (!$id || get_post_type($id) !== 'rentbike_booking' || !hash_equals($this->verify_key($id), (string) ($parts[1] ?? ''))) {
+            $this->quick_page('Link not valid', '<p>This link is broken or incomplete. Please contact us.</p>', 403);
+        }
+        $s = $this->get_settings();
+        $f = $this->booking_fields($id);
+        $contact = '<p class="muted">Questions? WhatsApp or call ' . esc_html($s['phone']) . '.</p>';
+        $again = '<p><a href="' . esc_url(home_url('/#book')) . '">Book again</a></p>';
+        $this->expire_holds($id);
+        $status = get_post_meta($id, 'status', true) ?: 'new';
+        $waiting = (bool) get_post_meta($id, 'email_check', true);
+        $money = $this->format_price($f['total']);
+        $summary = '<table>'
+            . '<tr><th>Booking</th><td>#' . esc_html($id) . '</td></tr>'
+            . '<tr><th>Bikes</th><td>' . esc_html($f['bikes']) . '</td></tr>'
+            . '<tr><th>Dates</th><td>' . esc_html($this->sms_dates($f['start_date'], $f['end_date'])) . '</td></tr>'
+            . '<tr><th>Pick-up</th><td>' . esc_html(trim(strtok($s['address'], ',') ?: $s['address'])) . '</td></tr>'
+            . ($money ? '<tr><th>Pay in the shop</th><td><strong>' . esc_html($money) . '</strong></td></tr>' : '')
+            . '</table>';
+
+        if ($waiting && ($status === 'pending' || ($status === 'cancelled' && get_post_meta($id, 'hold_expired', true)))) {
+            if ($status === 'cancelled') {
+                // Tapped too late: confirm anyway if the bikes are still free.
+                if (!$this->items_still_free($id)) {
+                    $this->quick_page('Sorry, the bikes are gone', '<p>The link was not tapped within 30 minutes, and meanwhile the bikes were booked by someone else.</p>' . $again . $contact);
+                }
+                $this->log_message($id, 'Email check', true, 'Confirmed after the 30 minutes, bikes were still free');
+            }
+            update_post_meta($id, 'status', 'confirmed');
+            update_post_meta($id, 'email_checked', current_time('mysql'));
+            delete_post_meta($id, 'email_check');
+            delete_post_meta($id, 'hold_until');
+            delete_post_meta($id, 'hold_expired');
+            $this->log_message($id, 'Email check', true, 'The customer confirmed the email');
+            $this->notify_instant($id, false);
+            $status = 'confirmed';
+        }
+        if ($status === 'confirmed' || $status === 'completed') {
+            $this->quick_page('Booking #' . $id . ' is confirmed', '<p class="ok">✓ Thank you! You are booked. ' . ($money ? 'Pay ' . esc_html($money) . ' in the shop when you pick up the bikes.' : '') . '</p>' . $summary . $contact);
+        }
+        if ($status === 'cancelled') {
+            $this->quick_page('Booking #' . $id . ' is cancelled', '<p>This booking was cancelled.</p>' . $again . $contact);
+        }
+        $this->quick_page('Booking #' . $id, '<p>This booking is waiting for payment.</p>' . $contact);
+    }
+
+    /**
+     * Small page with only the "I am human" check, shown inside the app: ?rentbike_captcha=1&theme=dark
+     * It hands the result to the app (React Native WebView, or the parent page on the web preview).
+     */
+    public function handle_captcha_page() {
+        if (!isset($_GET['rentbike_captcha'])) {
+            return;
+        }
+        nocache_headers();
+        header('X-Robots-Tag: noindex, nofollow');
+        header('Content-Type: text/html; charset=utf-8');
+        $s = $this->get_settings();
+        $dark = sanitize_key($_GET['theme'] ?? '') !== 'light';
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"><meta name="robots" content="noindex">'
+            . '<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}body{display:flex;justify-content:center;align-items:flex-start}.cf-turnstile{width:100%}</style>'
+            . '<script>'
+            . 'function rbSend(m){m=JSON.stringify(m);if(window.ReactNativeWebView){window.ReactNativeWebView.postMessage(m)}else if(window.parent!==window){window.parent.postMessage(m,"*")}}'
+            . 'function rbDone(t){rbSend({type:"token",token:t})}function rbExpired(){rbSend({type:"expired"})}function rbError(){rbSend({type:"error"})}'
+            . '</script>';
+        if ($this->captcha_ready()) {
+            echo '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script></head><body>'
+                . '<div class="cf-turnstile" data-sitekey="' . esc_attr($s['captcha_site_key']) . '" data-theme="' . ($dark ? 'dark' : 'light') . '" data-size="flexible"'
+                . ' data-callback="rbDone" data-expired-callback="rbExpired" data-error-callback="rbError"></div>';
+        } else {
+            echo '</head><body><script>rbSend({type:"off"})</script>';
+        }
+        echo '</body></html>';
+        exit;
     }
 
     /** Booking status for the app after payment: GET /bookings/{id}?key=... */
@@ -1070,7 +1418,7 @@ class RentBike_App_Manager {
         $f = $this->booking_fields($id);
         return rest_ensure_response([
             'booking_id' => $id,
-            'status' => get_post_meta($id, 'status', true) ?: 'new',
+            'status' => $this->public_status($id),
             'paid' => $this->is_paid($id),
             'paid_amount' => (string) get_post_meta($id, 'paid_amount', true),
             'total' => $f['total'],
@@ -1383,7 +1731,8 @@ class RentBike_App_Manager {
         } elseif ($column === 'rb_status') {
             $status = $get('status') ?: 'new';
             $colors = ['new' => '#b26a00', 'pending' => '#8250df', 'confirmed' => '#1a7f37', 'completed' => '#57606a', 'cancelled' => '#cf222e'];
-            echo '<strong style="color:' . esc_attr($colors[$status] ?? '#57606a') . '">' . esc_html(self::STATUSES[$status] ?? $status) . '</strong>';
+            $label = $status === 'pending' && get_post_meta($post_id, 'email_check', true) ? 'Waiting for email check' : (self::STATUSES[$status] ?? $status);
+            echo '<strong style="color:' . esc_attr($colors[$status] ?? '#57606a') . '">' . esc_html($label) . '</strong>';
         } elseif ($column === 'rb_paid') {
             if ($this->is_paid($post_id)) {
                 echo '<strong style="color:#1a7f37">Paid ' . esc_html($this->format_price($get('paid_amount'))) . '</strong>';
@@ -1427,6 +1776,8 @@ class RentBike_App_Manager {
         }
         // Only whether customers get an SMS (for the phone field label). No keys or texts.
         $settings['sms_enabled'] = $sms_on;
+        $settings['captcha'] = $this->captcha_ready();
+        unset($settings['captcha_site_key'], $settings['captcha_secret']);
         return rest_ensure_response($settings);
     }
 
@@ -1498,6 +1849,52 @@ class RentBike_App_Manager {
         return rest_ensure_response($result);
     }
 
+    /**
+     * Limits for bookings that are not paid online: most bikes per booking, and
+     * bookings per person (email, phone or internet connection) per 24 hours.
+     * Returns true or a WP_Error for the customer.
+     */
+    private function shop_guard($quantity, $email, $phone, $ip_hash, $exclude_id = 0) {
+        $s = $this->get_settings();
+        $max = (int) $s['shop_max_bikes'];
+        if ($max > 0 && $quantity > $max) {
+            $online = $s['instant_booking'] && $this->payments_ready();
+            return new WP_Error('too_many_bikes', $online
+                ? sprintf('To pay in the shop you can book up to %d bikes. For more bikes choose "Pay now online", or message us on WhatsApp.', $max)
+                : sprintf('Online you can book up to %d bikes at a time. For more bikes please message us on WhatsApp.', $max), ['status' => 400]);
+        }
+        $who = [['key' => 'email', 'value' => (string) $email], ['key' => 'ip_hash', 'value' => (string) $ip_hash]];
+        $phone_key = $this->phone_key($phone);
+        if ($phone_key !== '') {
+            $who[] = ['key' => 'phone_key', 'value' => $phone_key];
+        }
+        $ids = get_posts([
+            'post_type' => 'rentbike_booking',
+            'post_status' => 'publish',
+            'posts_per_page' => 50,
+            'fields' => 'ids',
+            'date_query' => [['after' => '24 hours ago']],
+            'meta_query' => array_merge(['relation' => 'OR'], $who),
+        ]);
+        $count = 0;
+        foreach ($ids as $id) {
+            if ((int) $id === (int) $exclude_id || $this->is_paid($id)) {
+                continue;
+            }
+            $status = get_post_meta($id, 'status', true);
+            if ($status === 'cancelled') {
+                continue;
+            }
+            if (get_post_meta($id, 'payment_choice', true) === 'shop' || $status === 'new') {
+                $count++;
+            }
+        }
+        if ($count >= self::SHOP_PER_PERSON) {
+            return new WP_Error('too_many_bookings', sprintf('You already have %d bookings to pay in the shop. For more, please pay online or message us on WhatsApp.', $count), ['status' => 429]);
+        }
+        return true;
+    }
+
     public function api_create_booking(WP_REST_Request $request) {
         $data = $request->get_json_params();
         if (!is_array($data)) {
@@ -1516,6 +1913,28 @@ class RentBike_App_Manager {
         $attempts = (int) get_transient($rate_key);
         if ($attempts >= 8) {
             return new WP_Error('too_many', 'Too many booking requests. Please try again in a few minutes or contact us on WhatsApp.', ['status' => 429]);
+        }
+        $ip_hash = $this->ip_hash($ip);
+        $day_key = 'rentbike_rld_' . $ip_hash;
+        $today = (int) get_transient($day_key);
+        if ($today >= 20) {
+            return new WP_Error('too_many', 'Too many bookings from your internet connection today. Please contact us on WhatsApp.', ['status' => 429]);
+        }
+
+        // "I am human" check (Cloudflare Turnstile), when switched on.
+        if ($this->captcha_ready()) {
+            $token = sanitize_text_field((string) ($data['captcha_token'] ?? ''));
+            if ($token === '') {
+                $from_site = sanitize_key($data['source'] ?? '') === 'website';
+                return new WP_Error('captcha', $from_site
+                    ? 'Please wait a moment for the security check above the button to finish, then try again.'
+                    : 'Please update the Marry Cykler app to the newest version to book, or book on rentbike.nu.', ['status' => 400]);
+            }
+            $check = $this->check_captcha($token, $ip);
+            if ($check !== true) {
+                set_transient($rate_key, $attempts + 1, 10 * MINUTE_IN_SECONDS);
+                return new WP_Error('captcha', 'The security check failed. Please try again.', ['status' => 400]);
+            }
         }
 
         $name = sanitize_text_field($data['name'] ?? '');
@@ -1554,6 +1973,16 @@ class RentBike_App_Manager {
         }
         if (!$email || !is_email($email)) {
             return new WP_Error('invalid_email', 'Please enter a valid email address.', ['status' => 400]);
+        }
+        $email_problem = $this->email_problem($email);
+        if ($email_problem) {
+            return new WP_Error('invalid_email', $email_problem, ['status' => 400]);
+        }
+        if ($phone !== '' && $this->fake_phone($phone)) {
+            return new WP_Error('invalid_phone', 'Please enter your real phone number, or leave it empty.', ['status' => 400]);
+        }
+        if ($this->is_blocked($email, $phone, $ip_hash)) {
+            return new WP_Error('blocked', 'We cannot take this booking online. Please contact us on WhatsApp or by phone.', ['status' => 403]);
         }
         if (!$this->valid_date($start_date) || !$this->valid_date($end_date) || $end_date < $start_date) {
             return new WP_Error('invalid_dates', 'Please choose valid rental dates. The end date cannot be before the start date.', ['status' => 400]);
@@ -1616,7 +2045,15 @@ class RentBike_App_Manager {
         $instant = $s['instant_booking'];
         $choice = sanitize_key($data['payment_choice'] ?? '') === 'shop' && $s['allow_shop_payment'] ? 'shop' : 'online';
         $pay_now = $instant && $this->payments_ready() && is_numeric($total) && (float) $total > 0 && $choice !== 'shop';
-        $status = !$instant ? 'new' : ($pay_now ? 'pending' : 'confirmed');
+        // Not paid now: paid in the shop, or a request you confirm by hand. These hold bikes for free, so they have limits.
+        if (!$pay_now) {
+            $guard = $this->shop_guard($quantity, $email, $phone, $ip_hash);
+            if (is_wp_error($guard)) {
+                return $guard;
+            }
+        }
+        $email_check = $instant && !$pay_now && $s['shop_email_check'];
+        $status = !$instant ? 'new' : ($pay_now || $email_check ? 'pending' : 'confirmed');
 
         $booking_id = wp_insert_post([
             'post_type' => 'rentbike_booking',
@@ -1629,6 +2066,9 @@ class RentBike_App_Manager {
         }
 
         set_transient($rate_key, $attempts + 1, 10 * MINUTE_IN_SECONDS);
+        set_transient($day_key, $today + 1, DAY_IN_SECONDS);
+        update_post_meta($booking_id, 'ip_hash', $ip_hash);
+        update_post_meta($booking_id, 'phone_key', $this->phone_key($phone));
 
         $fields = [
             'name' => $name,
@@ -1688,6 +2128,21 @@ class RentBike_App_Manager {
 
         // Instant booking, pay in the shop (chosen, or online payment is not set up).
         update_post_meta($booking_id, 'payment_choice', 'shop');
+        if ($email_check) {
+            // Confirmed only when the customer taps the link in the email. Fake addresses never do.
+            $this->start_email_check($booking_id);
+            return rest_ensure_response([
+                'success' => true,
+                'booking_id' => $booking_id,
+                'status' => 'check_email',
+                'message' => 'Check your email: tap the link in it within 30 minutes to confirm your booking.',
+                'access' => $this->pay_key($booking_id),
+                'payment_choice' => 'shop',
+                'email' => $email,
+                'days' => $days,
+                'total' => $total,
+            ]);
+        }
         $this->notify_instant($booking_id, false);
         return rest_ensure_response([
             'success' => true,
@@ -1718,7 +2173,8 @@ class RentBike_App_Manager {
         $admin .= 'Notes: ' . ($fields['notes'] ?: '-') . "\n\n";
         $admin .= "Quick actions (tap on your phone, no login needed):\n";
         $admin .= 'CONFIRM: ' . $this->quick_url($booking_id, 'confirmed') . "\n";
-        $admin .= 'CANCEL:  ' . $this->quick_url($booking_id, 'cancelled') . "\n\n";
+        $admin .= 'CANCEL:  ' . $this->quick_url($booking_id, 'cancelled') . "\n";
+        $admin .= 'SPAM (cancel and block, no message to them): ' . $this->quick_url($booking_id, 'block') . "\n\n";
         $admin .= 'Open in WordPress: ' . admin_url('post.php?post=' . $booking_id . '&action=edit') . "\n";
 
         wp_mail(
@@ -1826,7 +2282,12 @@ class RentBike_App_Manager {
         if ($hold) {
             // Stripe's shortest allowed checkout is 30 minutes; the bikes stay held a little longer.
             $params['expires_at'] = time() + 31 * MINUTE_IN_SECONDS;
-            update_post_meta($booking_id, 'hold_until', time() + 35 * MINUTE_IN_SECONDS);
+            // Renewed at most 3 times, so nobody can keep bikes blocked by reopening the payment again and again.
+            $holds = (int) get_post_meta($booking_id, 'hold_count', true);
+            if ($holds < 3) {
+                update_post_meta($booking_id, 'hold_until', time() + 35 * MINUTE_IN_SECONDS);
+                update_post_meta($booking_id, 'hold_count', $holds + 1);
+            }
         }
         $session = $this->stripe_request('POST', 'checkout/sessions', $params);
         if (!is_wp_error($session) && !empty($session['id'])) {
@@ -1955,9 +2416,23 @@ class RentBike_App_Manager {
         // "Pay in the shop instead"
         $shop_allowed = $status === 'confirmed' || ($status === 'pending' && $s['allow_shop_payment']);
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['rbchoice'] ?? '') === 'shop' && $shop_allowed) {
-            if ($status === 'pending') {
+            if ($status === 'pending' && $choice !== 'shop') {
+                $guard = $this->shop_guard((int) $f['quantity'], $f['email'], $f['phone'], (string) get_post_meta($id, 'ip_hash', true), $id);
+                if (is_wp_error($guard)) {
+                    $this->quick_page('Please pay online', '<p class="bad">' . esc_html($guard->get_error_message()) . '</p>' . $summary
+                        . '<form method="post"><input type="hidden" name="rbchoice" value="online"><button type="submit">Pay ' . esc_html($this->format_price($f['total'])) . ' online</button></form>' . $contact);
+                }
                 update_post_meta($id, 'payment_choice', 'shop');
                 update_post_meta($id, 'payment_choice_at', current_time('mysql'));
+                if ($s['shop_email_check'] && $f['email'] && !get_post_meta($id, 'email_checked', true)) {
+                    $this->start_email_check($id);
+                }
+            }
+            if ($status === 'pending' && get_post_meta($id, 'email_check', true)) {
+                $this->quick_page('Check your email', '<p class="ok">Almost done. We sent an email to ' . esc_html($f['email']) . '. Tap the link in it within 30 minutes to confirm booking #' . esc_html($id) . '.</p>'
+                    . '<p class="muted">No email? Look in your spam folder.</p>' . $summary . $contact);
+            }
+            if ($status === 'pending' && !get_post_meta($id, 'email_check', true)) {
                 update_post_meta($id, 'status', 'confirmed');
                 delete_post_meta($id, 'hold_until');
                 $this->notify_instant($id, false);
@@ -2087,7 +2562,7 @@ class RentBike_App_Manager {
         $key = sanitize_text_field(wp_unslash($_GET['key'] ?? ''));
         $valid = $id
             && get_post_type($id) === 'rentbike_booking'
-            && in_array($status, ['confirmed', 'cancelled'], true)
+            && in_array($status, ['confirmed', 'cancelled', 'block'], true)
             && hash_equals($this->quick_key($id, $status), $key);
         if (!$valid) {
             $this->quick_page('Link not valid', '<p>This link is broken or incomplete. Open the booking in WordPress instead.</p>', 403);
@@ -2108,6 +2583,25 @@ class RentBike_App_Manager {
             . '<tr><th>Status</th><td>' . esc_html(self::STATUSES[$current] ?? $current) . '</td></tr>'
             . ($this->is_paid($id) ? '<tr><th>Payment</th><td>Paid ' . esc_html($this->format_price(get_post_meta($id, 'paid_amount', true))) . ($status === 'cancelled' ? ' — refund it in your Stripe Dashboard' : '') . '</td></tr>' : '')
             . '</table>';
+
+        if ($status === 'block') {
+            $email = strtolower((string) $f['email']);
+            $phone = preg_replace('/\D+/', '', (string) $f['phone']);
+            $ip_hash = (string) get_post_meta($id, 'ip_hash', true);
+            if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+                update_post_meta($id, 'status', 'cancelled');
+                delete_post_meta($id, 'hold_until');
+                $added = array_values(array_filter([$email, strlen($phone) >= 6 ? $phone : '', $ip_hash ? 'ip:' . $ip_hash : '']));
+                update_option(self::BLOCK_OPTION, $this->sanitize_blocked(array_merge($this->get_blocked(), $added)), false);
+                $this->log_message($id, 'Blocked', true, 'Cancelled as spam and blocked: ' . implode(', ', $added));
+                $this->quick_page('Booking #' . $id . ' cancelled and blocked', '<p class="ok">✓ The bikes are free again. No message was sent.</p>'
+                    . '<p>These can no longer book online:</p><ul><li>' . esc_html($email ?: '-') . '</li><li>' . esc_html($f['phone'] ?: '-') . '</li><li>' . ($ip_hash ? 'their internet connection' : '-') . '</li></ul>'
+                    . '<p class="muted">Blocked by mistake? Go to RentBike App → Settings → Spam protection and delete the line.</p>');
+            }
+            $this->quick_page('Spam? Cancel and block #' . $id, $summary
+                . '<form method="post"><button type="submit" class="danger">Cancel and block</button></form>'
+                . '<p class="muted">The booking is cancelled and the bikes are free again. No email or SMS is sent to this person. Their email, phone number and internet connection can no longer book online.</p>');
+        }
 
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($current !== $status) {
@@ -2465,6 +2959,10 @@ class RentBike_App_Manager {
         }
         wp_enqueue_style('rentbike-site', RENTBIKE_URL . 'assets/site.css', [], $css_version);
         wp_enqueue_script('rentbike-site', RENTBIKE_URL . 'assets/site.js', [], $js_version, true);
+        if ($this->captcha_ready() && $view === 'home') {
+            // Loaded after site.js, which draws the check when Cloudflare's script is ready.
+            wp_enqueue_script('rentbike-turnstile', 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=rbTurnstileReady', ['rentbike-site'], null, ['in_footer' => true, 'strategy' => 'async']);
+        }
 
         $bikes = [];
         foreach ($this->get_bikes(true) as $bike) {
@@ -2475,6 +2973,9 @@ class RentBike_App_Manager {
             'instant' => $s['instant_booking'],
             'payments' => $this->payments_ready(),
             'allowShop' => $s['allow_shop_payment'] && $this->payments_ready(),
+            'shopMax' => (int) $s['shop_max_bikes'],
+            'emailCheck' => $s['shop_email_check'],
+            'captcha' => $this->captcha_ready(),
             'currency' => $s['currency'],
             'whatsapp' => $s['whatsapp'],
             'hours' => $s['opening_hours'],

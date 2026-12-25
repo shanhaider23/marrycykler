@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as WebBrowser from 'expo-web-browser';
+import Captcha from '../../components/Captcha';
 import PageBackground from '../../components/pageBackground';
 import PhoneInput from '../../components/PhoneInput';
 import { fullPhone } from '../../constants/countries';
@@ -62,12 +63,18 @@ export default function BookScreen() {
     const [error, setError] = useState('');
     const [sending, setSending] = useState(false);
     const [payChoice, setPayChoice] = useState<'online' | 'shop'>('online');
+    // "I am human" check: the answer works once, so a new check (new key) is loaded after every try.
+    const [captchaToken, setCaptchaToken] = useState('');
+    const [captchaKey, setCaptchaKey] = useState(0);
 
     // How booking works on the shop's website (plugin 3.0+): book now, and pay now when online payment is on.
     const instant = !!settings?.instant_booking;
     const payOnline = instant && !!settings?.payments_online;
     const canChooseShop = payOnline && !!settings?.allow_shop_payment;
     const paysNow = payOnline && !(canChooseShop && payChoice === 'shop');
+    // Bookings that are not paid now (pay in the shop) have a bike limit (plugin 3.4+).
+    const shopMax = settings?.shop_max_bikes ?? 0;
+    const needsCaptcha = !!settings?.captcha;
 
     // From the Prices tab: rental length in days.
     useEffect(() => {
@@ -156,6 +163,7 @@ export default function BookScreen() {
             notes: notes.trim(),
             source: 'app' as const,
             payment_choice: canChooseShop && payChoice === 'shop' ? ('shop' as const) : ('online' as const),
+            captcha_token: needsCaptcha ? captchaToken : undefined,
         };
 
         if (!items.length) return setError('Please choose at least one bike: tap + next to the bike you want.');
@@ -164,6 +172,13 @@ export default function BookScreen() {
         if (!EMAIL.test(payload.email)) return setError('Please add a valid email address so we can confirm your booking.');
         const phoneDigits = payload.phone.replace(/\D/g, '').replace(/^00/, '');
         if (payload.phone && (phoneDigits.length < 8 || phoneDigits.length > 15)) return setError('Please check your phone number, or leave it empty.');
+        if (shopMax > 0 && bikeCount > shopMax && !paysNow) {
+            return setError(
+                payOnline
+                    ? `To pay in the shop you can book up to ${shopMax} bikes. For more bikes choose "Pay now online", or message us on WhatsApp.`
+                    : `Online you can book up to ${shopMax} bikes at a time. For more bikes please message us on WhatsApp.`
+            );
+        }
         for (const item of items) {
             const left = available[item.bike_type];
             if (typeof left === 'number' && item.quantity > left) {
@@ -174,6 +189,8 @@ export default function BookScreen() {
                 );
             }
         }
+
+        if (needsCaptcha && !captchaToken) return setError('Please wait a moment for the security check above the button to finish, then try again.');
 
         try {
             setSending(true);
@@ -188,6 +205,7 @@ export default function BookScreen() {
                     id: String(result.booking_id),
                     access: result.access ?? '',
                     status: result.status ?? 'new',
+                    email: result.email ?? payload.email,
                     total: result.total ?? '',
                     payUrl: result.pay_url ?? '',
                     bikes: bikesLabel,
@@ -204,6 +222,10 @@ export default function BookScreen() {
             setError(err instanceof Error ? err.message : 'Could not send the booking. Please try again or message us on WhatsApp.');
         } finally {
             setSending(false);
+            if (needsCaptcha) {
+                setCaptchaToken('');
+                setCaptchaKey((k) => k + 1);
+            }
         }
     }
 
@@ -379,7 +401,7 @@ export default function BookScreen() {
                         <View style={styles.options}>
                             {([
                                 ['online', 'Pay now online', 'Card, MobilePay, Apple Pay or Google Pay'],
-                                ['shop', 'Pay in the shop', 'Cash, card or MobilePay at pick-up'],
+                                ['shop', 'Pay in the shop', `Cash, card or MobilePay at pick-up${shopMax > 0 ? ` · up to ${shopMax} bikes` : ''}`],
                             ] as const).map(([value, label, hint]) => (
                                 <Pressable
                                     key={value}
@@ -393,6 +415,12 @@ export default function BookScreen() {
                                 </Pressable>
                             ))}
                         </View>
+                    </View>
+                )}
+
+                {needsCaptcha && (
+                    <View style={styles.captcha}>
+                        <Captcha key={captchaKey} onToken={setCaptchaToken} />
                     </View>
                 )}
 
@@ -694,6 +722,9 @@ const makeStyles = (C: Palette) =>
     },
 
     // ── Submit
+    captcha: {
+        marginHorizontal: SPACING.lg,
+    },
     submitWrap: {
         paddingHorizontal: SPACING.lg,
         gap: 12,

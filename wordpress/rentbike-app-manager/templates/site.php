@@ -394,12 +394,15 @@ $today = current_time('Y-m-d');
                         </label>
                         <label class="rb-option">
                             <input type="radio" name="payment_choice" value="shop">
-                            <span class="rb-option-box"><strong>Pay in the shop</strong><span class="rb-left">Cash, card or MobilePay at pick-up</span></span>
+                            <span class="rb-option-box"><strong>Pay in the shop</strong><span class="rb-left">Cash, card or MobilePay at pick-up<?php echo $s['shop_max_bikes'] > 0 ? esc_html(' · up to ' . $s['shop_max_bikes'] . ' bikes') : ''; ?></span></span>
                         </label>
                     </div>
                 </fieldset>
                 <?php endif; ?>
 
+                <?php if ($rb->captcha_ready()) : ?>
+                <div class="rb-captcha" id="rb-captcha" data-sitekey="<?php echo esc_attr($s['captcha_site_key']); ?>"></div>
+                <?php endif; ?>
                 <p class="rb-error" id="rb-error" role="alert" hidden></p>
                 <button class="rb-btn rb-btn-primary rb-btn-block" type="submit" id="rb-submit"><?php echo esc_html($s['instant_booking'] ? ($rb->payments_ready() ? 'Continue to payment' : 'Book now') : 'Send booking request'); ?></button>
                 <p class="rb-small rb-muted">By booking you accept our <a href="<?php echo esc_url(home_url('/privacy-policy/')); ?>">privacy policy</a>. <?php
